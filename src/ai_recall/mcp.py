@@ -193,7 +193,7 @@ class Server:
                 text = (
                     "\n".join(
                         f"- {r['name']} ({r['kind']}{', live' if r['live'] else ''}): {r['docs']} documents, {r['chunks']} passages"
-                        + (f", indexed {r['last_indexed'][:16]}" if r["last_indexed"] else "")
+                        + (f", last changed {r['last_indexed']}" if r["last_indexed"] else "")
                         for r in rows
                     )
                     or "No sources configured."

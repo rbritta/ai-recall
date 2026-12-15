@@ -24,6 +24,11 @@ from .engine import NotFound, Recall
 from .search import breadcrumb
 
 
+def _local(when: str, fmt: str) -> str:
+    """An ISO time from the API (UTC) in the local time zone, for people reading the terminal."""
+    return datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone().strftime(fmt)
+
+
 def _recall(args) -> Recall:
     return Recall(load_config(args.config))
 
@@ -71,7 +76,7 @@ def cmd_search(args) -> int:
         print("no results")
     for i, h in enumerate(hits, 1):
         where = breadcrumb(h.title, h.heading)
-        when = f"  {h.to_dict()['time'][:10]}" if h.time else ""
+        when = f"  {_local(h.to_dict()['time'], '%Y-%m-%d')}" if h.time else ""
         ranks = ", ".join(f"{k} #{v}" for k, v in h.ranks.items())
         print(f"{i}. {h.ref}  {where}{when}")
         print(f"   {h.snippet}")
@@ -105,7 +110,7 @@ def cmd_sources(args) -> int:
         print(json.dumps({"sources": rows, "embedder": embedder, "missing_vectors": missing}, ensure_ascii=False, indent=2))
         return 0
     for s in rows:
-        when = f", indexed {s['last_indexed'][:16]}" if s["last_indexed"] else ""
+        when = f", last changed {_local(s['last_indexed'], '%Y-%m-%d %H:%M')}" if s["last_indexed"] else ""
         print(f"{s['name']:<16} {s['kind']:<8} {s['docs']:>7} docs {s['chunks']:>8} passages{when}  {s['where']}")
     print(f"embedder: {embedder}" + (f"; {missing} passages without a vector (run sync)" if missing else ""))
     return 0
