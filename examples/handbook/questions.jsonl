@@ -1,0 +1,44 @@
+{"id": "lr-2207", "q": "LR-2207", "contains": ["LR-2207 Firmware mismatch"], "tags": ["exact"]}
+{"id": "lr-6100", "q": "LR-6100", "contains": ["Emergency stop pressed"], "tags": ["exact"]}
+{"id": "deployctl", "q": "deployctl rollback", "contains": ["deployctl rollback --to previous"], "tags": ["exact"]}
+{"id": "ip54", "q": "IP54", "contains": ["IP54"], "tags": ["exact"]}
+{"id": "sev3", "q": "SEV3", "contains": ["SEV3: a minor feature"], "tags": ["exact"]}
+{"id": "planning-attendees", "q": "Priya Tomasz Ines planning", "contains": ["Present: Priya"], "tags": ["exact"]}
+{"id": "replica-lag", "q": "replica lag 30 seconds", "contains": ["replica lag passes 30 seconds"], "tags": ["exact"]}
+{"id": "rma-first", "q": "RMA number", "contains": ["RMA number first"], "tags": ["exact"]}
+{"id": "core-hours", "q": "14:00 to 17:00 UTC", "contains": ["Core hours are 14:00 to 17:00"], "tags": ["exact"]}
+{"id": "firmware-3-2", "q": "firmware older than 3.2", "contains": ["older than 3.2"], "tags": ["exact"]}
+{"id": "overheats", "q": "the robot keeps halting because it gets too hot", "contains": ["Motor controller over temperature"], "tags": ["paraphrase"]}
+{"id": "api-keys", "q": "how often do we change our API keys", "contains": ["rotated every 90 days"], "tags": ["paraphrase"]}
+{"id": "receipts", "q": "how long do I have to hand in my receipts", "contains": ["within 30 days of the purchase"], "tags": ["paraphrase"]}
+{"id": "food-allowance", "q": "how much can I spend on food per day when traveling", "contains": ["daily meal allowance is 75 dollars"], "tags": ["paraphrase"]}
+{"id": "vacation", "q": "how many holidays do I get each year", "contains": ["25 days of paid vacation"], "tags": ["paraphrase"]}
+{"id": "doctor-note", "q": "do I need a doctor's note when I'm ill", "contains": ["need no note for up to five days"], "tags": ["paraphrase"]}
+{"id": "parental", "q": "how long is the break for new mothers and fathers", "contains": ["Sixteen weeks fully paid"], "tags": ["paraphrase"]}
+{"id": "stipend", "q": "money for a desk and chair at home", "contains": ["remote work stipend is 1,200 dollars"], "tags": ["paraphrase"]}
+{"id": "lost-laptop", "q": "what to do if my computer gets stolen", "contains": ["reported to #help-it within one hour"], "tags": ["paraphrase"]}
+{"id": "lift", "q": "how heavy an object can the arm lift", "contains": ["Payload: 7 kg", "payload is 7 kg"], "tags": ["paraphrase"]}
+{"id": "warranty", "q": "for how long are robots covered if they break", "contains": ["24-month warranty"], "tags": ["paraphrase"]}
+{"id": "escalation", "q": "who gets called if the engineer on duty does not answer", "contains": ["it goes to the secondary"], "tags": ["paraphrase"]}
+{"id": "outage-cause", "q": "why was the fleet console down at the end of November", "contains": ["certificate of the console's public endpoint expired"], "tags": ["paraphrase"]}
+{"id": "gradual-firmware", "q": "how do new firmware versions reach the whole fleet gradually", "contains": ["5% of the fleet on day one"], "tags": ["paraphrase"]}
+{"id": "undo-release", "q": "can I undo a bad release without asking permission", "contains": ["Rolling back is always allowed"], "tags": ["paraphrase"]}
+{"id": "restore-moment", "q": "how far back can we bring the database to an earlier moment", "contains": ["point-in-time recovery covers the last 14 days"], "tags": ["paraphrase"]}
+{"id": "ship-days", "q": "on which days does code go to production", "contains": ["every Tuesday and Thursday"], "tags": ["paraphrase"]}
+{"id": "university-discount", "q": "price reduction for universities", "contains": ["Education and research customers get 30% off"], "tags": ["paraphrase"]}
+{"id": "night-pages", "q": "alerts that woke people up and fixed themselves", "contains": ["resolved themselves"], "tags": ["paraphrase"]}
+{"id": "drop-column", "q": "how to remove a field from a table safely", "contains": ["Dropping a column takes two releases"], "tags": ["paraphrase"]}
+{"id": "pitr", "q": "PITR window", "contains": ["point-in-time recovery covers the last 14 days"], "tags": ["acronym"]}
+{"id": "what-rma", "q": "what is an RMA", "contains": ["return merchandise authorization"], "tags": ["acronym"]}
+{"id": "mttr", "q": "MTTR tracking", "contains": ["We track MTTR per quarter"], "tags": ["acronym"]}
+{"id": "ota-stages", "q": "OTA rollout stages", "contains": ["5% of the fleet on day one"], "tags": ["acronym"]}
+{"id": "sawdust", "q": "the customer whose arm stopped because of dust in the workshop", "contains": ["clogged with sawdust"], "tags": ["chat"]}
+{"id": "ten-kg-box", "q": "can the arm pick up a 10 kg box", "contains": ["payload is 7 kg", "Payload: 7 kg"], "tags": ["chat"]}
+{"id": "lr-5004", "q": "LR-5004", "contains": ["LR-5004 Motor controller encoder fault"], "tags": ["exact", "code"]}
+{"id": "lr-5006", "q": "LR-5006", "contains": ["LR-5006 Motor controller communication lost"], "tags": ["exact", "code"]}
+{"id": "lr-5001", "q": "LR-5001", "contains": ["LR-5001 Motor controller undervoltage"], "tags": ["exact", "code"]}
+{"id": "lr-3103", "q": "LR-3103", "contains": ["LR-3103 Gripper jaw stuck"], "tags": ["exact", "code"]}
+{"id": "lr-3104", "q": "LR-3104", "contains": ["LR-3104 Gripper tool not recognized"], "tags": ["exact", "code"]}
+{"id": "lr-7202", "q": "LR-7202", "contains": ["LR-7202 Vision calibration expired"], "tags": ["exact", "code"]}
+{"id": "lr-7203", "q": "LR-7203", "contains": ["LR-7203 Vision no part detected"], "tags": ["exact", "code"]}
+{"id": "lr-5007", "q": "LR-5007 what to do", "contains": ["LR-5007 Motor controller firmware checksum"], "tags": ["exact", "code"]}

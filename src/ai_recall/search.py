@@ -3,9 +3,9 @@
 - keyword: SQLite FTS5 with BM25. Each term is quoted and the terms are OR-ed, so a query in plain
   language works; "quoted phrases" stay phrases. Accents are folded.
 - semantic: the query's vector against every chunk's vector (a dot product of unit vectors).
-- hybrid (the default): both lists, plus every live source's own list, fused by Reciprocal Rank Fusion
-  (score = sum of 1 / (60 + rank)). RRF only needs ranks, so lists whose scores mean different things
-  can be fused without tuning weights.
+- hybrid (the default): both lists, plus every live source's own list, fused by score: each list's
+  scores are standardized (z-scores) and weighted, alpha for meaning (and live sources), 1 - alpha for
+  words. Min-max (convex) and rank fusion (RRF) are there too; the evals in the README compare them.
 
 At most `per_doc` chunks of one document come back, so one long file does not fill the page.
 """
@@ -34,12 +34,40 @@ def fold(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c))
 
 
-def fts_query(query: str) -> str:
+TOKEN = re.compile(r"[^\W_]+", re.UNICODE)  # what FTS5's unicode61 tokenizer keeps
+COMMON_SHARE = 0.15
+COMMON_MIN = 5
+
+
+def query_terms(query: str) -> tuple[list[str], list[str]]:
+    """(phrases, terms) of a query: quoted phrases kept whole, the rest as folded tokens.
+
+    A word the tokenizer splits ("LR-5003", "88.332-155", "snake_case") also becomes a phrase of its
+    tokens: one by one they are common numbers and fragments, but in that order they are the code."""
     phrases = [p.strip() for p in PHRASE.findall(query) if p.strip()]
     rest = PHRASE.sub(" ", query)
-    terms = [t for t in WORD.findall(rest) if len(t) > 1 or t.isdigit()]
-    parts = [f'"{p}"' for p in phrases] + [f'"{t}"' for t in dict.fromkeys(terms)]
+    for word in rest.split():
+        parts = TOKEN.findall(word)
+        if len(parts) > 1:
+            phrases.append(" ".join(fold(p) for p in parts))
+    terms = [fold(t) for t in TOKEN.findall(rest) if len(t) > 1 or t.isdigit()]
+    return list(dict.fromkeys(phrases)), list(dict.fromkeys(terms))
+
+
+def fts_query(query: str, drop: set[str] | frozenset = frozenset()) -> str:
+    """The FTS5 MATCH for a query: phrases and terms OR-ed, without the terms in `drop`."""
+    phrases, terms = query_terms(query)
+    parts = [f'"{p}"' for p in phrases] + [f'"{t}"' for t in terms if t not in drop]
     return " OR ".join(parts)
+
+
+def common_terms(terms: list[str], counts: dict[str, int], total: int, share: float = COMMON_SHARE) -> set[str]:
+    """Terms found in so many chunks that they would pull half the index into the word list ("the",
+    "how", "and" in English). Measured on the index itself, so it works in any language. When every term is
+    common, none is dropped: there would be nothing left to search."""
+    limit = max(share * total, COMMON_MIN)
+    common = {t for t in terms if counts.get(t, 0) > limit}
+    return set() if common >= set(terms) else common
 
 
 def make_ref(source: str, key: str, start: int | None = None, end: int | None = None, ord_: int | None = None) -> str:
@@ -82,10 +110,12 @@ def iso(t: float | None) -> str | None:
 def snippet(text: str, query: str, width: int = 280) -> str:
     terms = {fold(t) for t in WORD.findall(query) if len(t) > 2}
     lines = [ln for ln in text.splitlines() if ln.strip()] or [text]
-    best = 0
+    # with nothing better to show, skip a leading markdown heading: the breadcrumb already says it
+    best = 1 if len(lines) > 1 and lines[0].lstrip().startswith("#") else 0
     if terms:
         scores = [sum(1 for t in terms if t in fold(ln)) for ln in lines]
-        best = max(range(len(lines)), key=lambda i: (scores[i], -i))
+        if max(scores) > 0:
+            best = max(range(len(lines)), key=lambda i: (scores[i], -i))
     out, size = [], 0
     for ln in lines[best:]:
         out.append(" ".join(ln.split()))
@@ -94,7 +124,7 @@ def snippet(text: str, query: str, width: int = 280) -> str:
             break
     s = " ".join(out)
     s = s if len(s) <= width else s[: width - 3].rstrip() + "..."
-    return ("... " if best > 0 else "") + s
+    return ("... " if best > 0 and not lines[0].lstrip().startswith("#") or best > 1 else "") + s
 
 
 @dataclass
@@ -188,12 +218,45 @@ class VectorIndex:
         return [(int(self.ids[i]), float(scores[i])) for i in top]
 
 
-def fuse(lists: dict[str, list]) -> tuple[dict, dict]:
-    """Reciprocal Rank Fusion: item -> score, and item -> {list name: rank}."""
-    scores: dict = {}
+def fuse(lists: dict[str, list], method: str = "zscore", weights: dict[str, float] | None = None) -> tuple[dict, dict]:
+    """Fuse ranked lists of (item, score), best first: item -> fused score, and item -> {list: rank}.
+
+    zscore (the default): each list's scores become standard scores over what it returned, then are
+    summed with the list's weight; an item a list did not return gets that list's lowest. A list with one
+    item far above the rest (an exact code) gives it a large weight, and a flat list (loose matches,
+    vectors of a query that means little) gives its best items little.
+    convex: min-max normalization instead; it stretches every list to 0..1, flat or not.
+    rrf: Reciprocal Rank Fusion, 1 / (60 + rank) summed; it ignores scores, so an item that is mediocre
+    in two lists beats one that is the best in a single list.
+    """
+    weights = weights or {}
+    norm: dict[str, dict] = {}
+    floor: dict[str, float] = {}
     ranks: dict = {}
     for name, items in lists.items():
-        for rank, item in enumerate(items, 1):
-            scores[item] = scores.get(item, 0.0) + 1.0 / (RRF_K + rank)
+        if not items:
+            continue
+        vals = np.asarray([s for _, s in items], dtype=np.float64)
+        if method == "rrf":
+            got = [1.0 / (RRF_K + r) for r in range(1, len(items) + 1)]
+            low = 0.0
+        elif method == "convex":
+            lo, hi = vals.min(), vals.max()
+            got = list((vals - lo) / (hi - lo)) if hi > lo else [1.0] * len(items)
+            low = 0.0
+        else:
+            sd = vals.std()
+            got = list((vals - vals.mean()) / sd) if sd > 0 else [0.0] * len(items)
+            low = min(got)
+        norm[name] = {item: g for (item, _), g in zip(items, got)}
+        floor[name] = low
+        for rank, (item, _) in enumerate(items, 1):
             ranks.setdefault(item, {})[name] = rank
+    scores = {}
+    for item in ranks:
+        total = 0.0
+        for name, by_item in norm.items():
+            w = 1.0 if method == "rrf" else weights.get(name, 1.0)
+            total += w * by_item.get(item, floor[name])
+        scores[item] = total
     return scores, ranks

@@ -209,3 +209,35 @@ def test_time_and_render_helpers():
     assert parse_time("not a date") is None
     assert render({"a": {"b": "x"}, "n": 3}, "{a.b}-{n}-{missing}") == "x-3-"
     assert render({"a": {"b": "x"}}, "a.b") == "x"
+
+
+def test_a_folder_without_double_star_patterns_is_not_walked_deeper(tmp_path, monkeypatch):
+    from ai_recall.sources.folder import FolderSource
+
+    (tmp_path / "a" / "deep" / "deeper").mkdir(parents=True)
+    (tmp_path / "a" / "README.md").write_text("# A", encoding="utf-8")
+    (tmp_path / "a" / "deep" / "README.md").write_text("# no", encoding="utf-8")
+    (tmp_path / "top.md").write_text("# top", encoding="utf-8")
+    src = FolderSource("f", {"path": ".", "include": ["*/README.md", "*.md"]}, tmp_path)
+    assert sorted(k for k, _ in src.scan()) == ["a/README.md", "top.md"]
+    walked = []
+    real_walk = __import__("os").walk
+    monkeypatch.setattr("ai_recall.sources.folder.os.walk", lambda p: ((walked.append(f), (f, d, fs))[1] for f, d, fs in real_walk(p)))
+    list(src.scan())
+    assert not any("deeper" in w for w in walked)
+
+
+def test_max_age_days_keeps_only_recent_files(tmp_path):
+    import os
+    import time
+
+    r = make_recall(
+        tmp_path,
+        [{"name": "logs", "kind": "folder", "path": "data", "max_age_days": 3}],
+        embedder=False,
+        files={"old.md": "# Old\n\nancient entry\n", "new.md": "# New\n\nfresh entry\n"},
+    )
+    old = time.time() - 10 * 86400
+    os.utime(tmp_path / "data" / "old.md", (old, old))
+    r.sync()
+    assert [h.key for h in r.search("entry", mode="keyword")[0]] == ["new.md"]

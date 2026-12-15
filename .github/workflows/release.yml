@@ -1,0 +1,54 @@
+name: Release
+
+# Tag a commit `vX.Y.Z` (the version in pyproject.toml) to test it, build the wheel and the sdist, attest
+# where they were built, and publish a GitHub Release whose notes are the CHANGELOG section of that version.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # a signed build provenance attestation for the wheel and the sdist (gh attestation verify)
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Release notes (the tag must name the version)
+        run: python scripts/release_notes.py "$GITHUB_REF_NAME" > release-notes.md
+      - name: Tests and the publication guard
+        run: |
+          python -m pip install ".[dev]"
+          python -m pytest -q
+          python scripts/check_public.py
+      - name: Build the wheel and the sdist
+        run: |
+          python -m pip install build
+          python -m build
+      # the wheel that is published is the one checked: installed in a clean venv, it reports the tag
+      - name: Install the wheel and check its version
+        run: |
+          python -m venv /tmp/wheel-check
+          /tmp/wheel-check/bin/python -m pip install dist/*.whl
+          test "$(/tmp/wheel-check/bin/ai-recall --version)" = "ai-recall ${GITHUB_REF_NAME#v}"
+      - name: Provenance of the wheel and the sdist
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME"
+          --notes-file release-notes.md --verify-tag ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}

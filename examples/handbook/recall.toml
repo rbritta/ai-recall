@@ -1,0 +1,24 @@
+# The demo: a small company handbook, searched by words and by meaning.
+# The vectors were made once by bge-m3 and are replayed from vectors.npz, so this runs without a model.
+
+index = ".recall/index.db"
+
+[embedder]
+kind = "recorded"
+path = "vectors.npz"
+model = "BAAI/bge-m3"
+record_with = { kind = "openai", url = "${AI_RECALL_RECORD_URL}", model = "bge-m3" }
+
+[[sources]]
+name = "docs"
+kind = "folder"
+path = "docs"
+include = ["**/*.md"]
+
+[[sources]]
+name = "chat"
+kind = "jsonl"
+path = "chat.jsonl"
+title = "from"
+time = "ts"
+window = { group = "channel", gap = 3600 }

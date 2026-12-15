@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/rbritta/ai-recall/blob/main/SECURITY.md
+    about: Please report security problems privately, as SECURITY.md explains, not in a public issue.

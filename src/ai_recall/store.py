@@ -47,6 +47,7 @@ CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id, ord);
 CREATE INDEX IF NOT EXISTS chunks_hash ON chunks(hash);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(title, heading, text, tokenize='unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS vectors(hash TEXT PRIMARY KEY, v BLOB NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vocab USING fts5vocab('chunks_fts', 'row');
 """
 
 
@@ -190,6 +191,15 @@ class Store:
             return [(r[0], r[1]) for r in self.db.execute(sql, (*args, limit))]
         except sqlite3.OperationalError:
             return []
+
+    def term_counts(self, terms: list[str]) -> tuple[dict[str, int], int]:
+        """How many chunks hold each (folded) term, and how many chunks there are."""
+        if not terms:
+            return {}, 0
+        total = self.db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        marks = ",".join("?" * len(terms))
+        counts = dict(self.db.execute(f"SELECT term, doc FROM chunks_vocab WHERE term IN ({marks})", terms))
+        return counts, total
 
     def chunk(self, chunk_id: int) -> sqlite3.Row | None:
         return self.db.execute(

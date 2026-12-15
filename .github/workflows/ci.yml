@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      # ruff is CI tooling, not a dependency; its rules are in pyproject.toml
+      - run: python -m pip install ruff
+      - run: ruff check .
+      - run: ruff format --check .
+
+  test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.11', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # the publication guard reads every commit message
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install the package with its test tools
+        run: python -m pip install ".[dev]"
+      - name: The installed command runs
+        run: ai-recall --version
+      # no test calls a model or the network beyond a local stub server
+      - name: Tests, with coverage (fails under 85%)
+        run: python -m pytest --cov=ai_recall --cov-report=term-missing:skip-covered --cov-fail-under=85
+      - name: Publication guard (English only, no personal data)
+        run: python scripts/check_public.py
+      # the demo's vectors were recorded once from bge-m3: this replays them, so the README's numbers are
+      # checked on every push without a model
+      - name: The demo eval replays and its gates pass
+        working-directory: examples/handbook
+        run: |
+          ai-recall sync
+          ai-recall eval questions.jsonl --gate hit@1=0.8 --gate hit@3=0.95 --gate keyword.hit@3=0.7

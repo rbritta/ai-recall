@@ -7,8 +7,10 @@
     include = ["**/*.md", "**/*.txt"]       # the default
     exclude = ["archive/**"]                 # on top of .git, node_modules and the like
     max_bytes = 2000000                      # bigger files are skipped
+    max_age_days = 3                         # optional: only files changed in the last 3 days
 
-A file changes when its size or modification time does. Markdown (.md, .markdown) is cut at headings,
+A file changes when its size or modification time does. With `max_age_days`, older files leave the
+index: useful for daily logs whose content is later rolled into another file that is indexed too. Markdown (.md, .markdown) is cut at headings,
 .log files line by line, the rest at blank lines. Files that look binary are skipped.
 """
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -82,6 +85,10 @@ class FolderSource(Source):
         self.include = list(config.get("include") or ["**/*.md", "**/*.txt"])
         self.exclude = list(config.get("exclude") or [])
         self.max_bytes = int(config.get("max_bytes", 2_000_000))
+        age = config.get("max_age_days")
+        self.min_mtime = None if age is None else time.time() - float(age) * 86400
+        # without "**", a pattern says how deep files can be: do not walk below that
+        self.max_depth = None if any("**" in p for p in self.include) else max(p.count("/") for p in self.include)
 
     def describe(self):
         return f"folder {self.path}"
@@ -92,6 +99,8 @@ class FolderSource(Source):
         for folder, dirs, files in os.walk(self.path):
             rel_dir = os.path.relpath(folder, self.path).replace(os.sep, "/")
             rel_dir = "" if rel_dir == "." else rel_dir + "/"
+            if self.max_depth is not None and rel_dir.count("/") >= self.max_depth:
+                dirs[:] = []
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not _matches(rel_dir + d + "/", self.exclude)]
             for f in files:
                 rel = rel_dir + f
@@ -104,7 +113,7 @@ class FolderSource(Source):
                 st = full.stat()
             except OSError:
                 continue
-            if st.st_size > self.max_bytes:
+            if st.st_size > self.max_bytes or (self.min_mtime is not None and st.st_mtime < self.min_mtime):
                 continue
             yield rel, f"{st.st_size}:{st.st_mtime_ns}"
 

@@ -106,10 +106,29 @@ class ModeResult:
         return m
 
 
+def variants(modes, fusions=None, alphas=None) -> list[tuple[str, str, dict]]:
+    """(label, mode, settings) to measure: hybrid once per fusion and alpha asked for."""
+    out = []
+    for m in modes:
+        if m != "hybrid" or (not fusions and not alphas):
+            out.append((m, m, {}))
+            continue
+        for f in fusions or [None]:
+            for a in (alphas if f != "rrf" else None) or [None]:
+                settings = {k: v for k, v in (("fusion", f), ("alpha", a)) if v is not None}
+                label = "hybrid" + ("" if not settings else " (" + ", ".join(f"{k} {v}" for k, v in settings.items()) + ")")
+                out.append((label, m, settings))
+    return out
+
+
 def run_eval(recall, questions: list[Question], modes=("keyword", "semantic", "hybrid"), k: int = 10) -> dict[str, ModeResult]:
     results = {}
-    for mode in modes:
-        res = ModeResult(mode)
+    for entry in modes:
+        label, mode, settings = entry if isinstance(entry, tuple) else (entry, entry, {})
+        saved = {name: getattr(recall, name) for name in settings}
+        for name, value in settings.items():
+            setattr(recall, name, value)
+        res = ModeResult(label)
         for q in questions:
             t0 = time.perf_counter()
             hits, _ = recall.search(q.q, k=k, mode=mode, sources=q.sources)
@@ -122,7 +141,9 @@ def run_eval(recall, questions: list[Question], modes=("keyword", "semantic", "h
                 got |= t
             total = len(q.relevant) + len(q.contains)
             res.per_question[q.id] = {"rank": rank, "recall": len(got) / total, "ms": ms}
-        results[mode] = res
+        for name, value in saved.items():
+            setattr(recall, name, value)
+        results[label] = res
     return results
 
 
@@ -153,9 +174,11 @@ def check_gates(results: dict[str, ModeResult], gates: list[str], k: int = 10) -
     """Gates like "hit@3=0.8" (on hybrid, or the last mode) or "keyword.mrr=0.5". Returns failures."""
     failures = []
     default_mode = "hybrid" if "hybrid" in results else list(results)[-1]
+    known = sorted(results, key=len, reverse=True)
     for g in gates:
         name, _, value = g.partition("=")
-        mode, _, metric = name.rpartition(".")
+        mode = next((m for m in known if name.startswith(m + ".")), None)
+        metric = name[len(mode) + 1 :] if mode else name
         mode = mode or default_mode
         if mode not in results:
             failures.append(f"{g}: mode {mode!r} was not run")

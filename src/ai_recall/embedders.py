@@ -16,14 +16,25 @@ Models trained with instructions want them in front of the text, e.g. the e5 fam
 `query_prefix = "query: "`, `passage_prefix = "passage: "`.
 
 `kind = "none"` (the default) turns search by meaning off; search by words still works.
+
+    [embedder]
+    kind = "recorded"                                  # vectors from a file: tests and CI need no model
+    path = "vectors.npz"
+    model = "bge-m3"
+    record_with = { kind = "openai", url = "http://127.0.0.1:11434/v1/embeddings", model = "bge-m3" }
+
+A recorded embedder fails on a text it has no vector for. With AI_RECALL_RECORD=1 it asks `record_with`
+instead and saves the answer, the way a test records a cassette once and replays it after.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 
@@ -83,7 +94,7 @@ class OpenAIEmbedder(Embedder):
         super().__init__(config)
         if not config.get("url") or not config.get("model"):
             raise ConfigError('embedder: kind = "openai" needs `url` and `model`')
-        self.url = config["url"]
+        self.url = os.path.expandvars(config["url"])
         self.timeout = float(config.get("timeout", 120))
         self.headers = {"Content-Type": "application/json"}
         key_env = config.get("api_key_env")
@@ -135,13 +146,60 @@ class SentenceTransformersEmbedder(Embedder):
         return self._load().encode(texts, batch_size=self.batch, normalize_embeddings=True, show_progress_bar=False)
 
 
-KINDS = {"none": NoEmbedder, "openai": OpenAIEmbedder, "sentence-transformers": SentenceTransformersEmbedder}
+class RecordedEmbedder(Embedder):
+    kind = "recorded"
+
+    def __init__(self, config, root=None):
+        super().__init__(config)
+        if not config.get("path"):
+            raise ConfigError('embedder: kind = "recorded" needs `path` (an .npz file)')
+        from .config import resolve_path
+
+        self.path = resolve_path(root or Path.cwd(), config["path"])
+        self.record_with = config.get("record_with")
+        self.vectors: dict[str, np.ndarray] = {}
+        if self.path.is_file():
+            data = np.load(self.path)
+            self.vectors = dict(zip((str(k) for k in data["keys"]), data["vectors"]))
+
+    @property
+    def id(self) -> str:
+        return f"recorded:{self.config.get('model', '')}:{self.query_prefix}:{self.passage_prefix}"
+
+    @staticmethod
+    def key(text: str) -> str:
+        return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
+
+    def _embed(self, texts):
+        keys = [self.key(t) for t in texts]
+        missing = [(k, t) for k, t in dict(zip(keys, texts)).items() if k not in self.vectors]
+        if missing:
+            if os.environ.get("AI_RECALL_RECORD") != "1" or not self.record_with:
+                raise EmbedderError(
+                    f"{len(missing)} text(s) have no recorded vector in {self.path}; record them with AI_RECALL_RECORD=1 and `record_with`"
+                )
+            inner = make_embedder(self.record_with)
+            made = inner._embed([t for _, t in missing])
+            for (k, _), v in zip(missing, made):
+                self.vectors[k] = np.asarray(v, dtype=np.float16)
+            self.save()
+        return [self.vectors[k].astype(np.float32) for k in keys]
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        keys = sorted(self.vectors)
+        np.savez_compressed(self.path, keys=np.asarray(keys), vectors=np.stack([self.vectors[k] for k in keys]).astype(np.float16))
 
 
-def make_embedder(config: dict) -> Embedder:
+KINDS = {"none": NoEmbedder, "openai": OpenAIEmbedder, "sentence-transformers": SentenceTransformersEmbedder, "recorded": RecordedEmbedder}
+
+
+def make_embedder(config: dict, root=None) -> Embedder:
     kind = config.get("kind", "none")
     if kind not in KINDS:
         raise ConfigError(f"embedder: unknown kind {kind!r}; one of {', '.join(KINDS)}")
+    if kind == "recorded":
+        return RecordedEmbedder(config, root)
     return KINDS[kind](config)
 
 

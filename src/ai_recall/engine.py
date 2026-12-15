@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from .chunking import MAX_CHARS, chunk_text
 from .config import Config, ConfigError, load_config
 from .embedders import EmbedderError, make_embedder, to_blob
-from .search import MODES, Hit, VectorIndex, breadcrumb, fts_query, fuse, iso, make_ref, parse_ref, snippet
+from .search import MODES, Hit, VectorIndex, breadcrumb, common_terms, fts_query, fuse, iso, make_ref, parse_ref, query_terms, snippet
 from .sources import make_source, parse_time
 from .store import Store
 
@@ -80,12 +80,17 @@ class Recall:
         self.config = config
         self.log = log or (lambda msg: print(msg, file=sys.stderr))
         self.store = Store(config.index)
-        self.embedder = make_embedder(config.embedder)
+        self.embedder = make_embedder(config.embedder, config.root)
         self.sources = {}
         for s in config.sources:
             self.sources[s["name"]] = make_source(s, config.root)
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
         self.per_doc = int(config.search.get("per_doc", 2))
+        self.common_share = float(config.search.get("common_share", 0.15))
+        self.fusion = config.search.get("fusion", "zscore")
+        if self.fusion not in ("zscore", "convex", "rrf"):
+            raise ConfigError('search: fusion must be "zscore", "convex" or "rrf"')
+        self.alpha = float(config.search.get("alpha", 0.6))  # measured: README, "What the evals show"
         self.vectors = VectorIndex()
 
     @classmethod
@@ -207,9 +212,11 @@ class Recall:
         warnings: list[str] = []
         live_docs: dict = {}
         if indexed and mode in ("keyword", "hybrid"):
-            match = fts_query(query)
+            _, terms = query_terms(query)
+            counts, total = self.store.term_counts(terms)
+            match = fts_query(query, common_terms(terms, counts, total, self.common_share))
             if match:
-                lists["keyword"] = [("c", cid) for cid, _ in self.store.keyword(match, pool, indexed, t_since, t_until)]
+                lists["keyword"] = [(("c", cid), -bm25) for cid, bm25 in self.store.keyword(match, pool, indexed, t_since, t_until)]
         if indexed and mode in ("semantic", "hybrid"):
             if not self.embedder.enabled:
                 if mode == "semantic":
@@ -218,7 +225,7 @@ class Recall:
                 try:
                     q = self.embedder.embed([query], query=True)[0]
                     self.vectors.ensure(self.store)
-                    lists["semantic"] = [("c", cid) for cid, _ in self.vectors.search(q, pool, indexed, t_since, t_until)]
+                    lists["semantic"] = [(("c", cid), cos) for cid, cos in self.vectors.search(q, pool, indexed, t_since, t_until)]
                 except EmbedderError as e:
                     if mode == "semantic":
                         raise
@@ -231,12 +238,13 @@ class Recall:
                     warnings.append(f"{name}: {e}")
                     continue
                 items = []
-                for doc, _score in found:
+                for doc, score in found:
                     item = ("l", name, doc.key)
                     live_docs[item] = doc
-                    items.append(item)
+                    items.append((item, float(score)))
                 lists[name] = items
-        scores, ranks = fuse(lists)
+        weights = {"keyword": 1 - self.alpha, "semantic": self.alpha, **{n: self.alpha for n in live}}
+        scores, ranks = fuse(lists, self.fusion, weights)
         hits, per = [], {}
         for item in sorted(scores, key=lambda i: -scores[i]):
             hit = self._hit(item, live_docs, query, scores[item], ranks[item])

@@ -1,0 +1,9 @@
+{"id": 1, "channel": "support", "from": "Ana", "text": "Customer in Lyon says the arm stops every hour or so with a temperature error", "ts": 1795600000}
+{"id": 2, "channel": "support", "from": "Ben", "text": "LR-5003? Ask them to check the cabinet fan, theirs is in a dusty workshop", "ts": 1795600120}
+{"id": 3, "channel": "support", "from": "Ana", "text": "Fan was clogged with sawdust. Cleaned, running fine now", "ts": 1795600900}
+{"id": 4, "channel": "support", "from": "Ana", "text": "New one: a school wants to return a unit, broken gripper on arrival", "ts": 1795686400}
+{"id": 5, "channel": "support", "from": "Ben", "text": "They need an RMA first, I'll open it. Replacement gripper ships Monday", "ts": 1795686460}
+{"id": 6, "channel": "hardware", "from": "Tomasz", "text": "Gripper supplier confirmed February for the camera version", "ts": 1795772800}
+{"id": 7, "channel": "hardware", "from": "Ines", "text": "Then the demo at the trade fair uses the old gripper", "ts": 1795772860}
+{"id": 8, "channel": "support", "from": "Ana", "text": "Customer asks if the X2 can lift a 10 kg box", "ts": 1795859200}
+{"id": 9, "channel": "support", "from": "Ben", "text": "No, payload is 7 kg. Suggest two arms or the heavier model next year", "ts": 1795859320}

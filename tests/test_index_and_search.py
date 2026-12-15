@@ -146,5 +146,24 @@ def test_open_a_ref_with_context_and_a_whole_document(recall):
 
 
 def test_fts_query_quotes_terms_and_keeps_phrases():
-    assert fts_query('rotate "API credentials" now?') == '"API credentials" OR "rotate" OR "now"'
+    assert fts_query('rotate "API credentials" Now?') == '"API credentials" OR "rotate" OR "now"'
+    assert fts_query("snake_case caf\u00e9") == '"snake case" OR "snake" OR "case" OR "cafe"'
+    assert fts_query("the vault", drop={"the"}) == '"vault"'
     assert fts_query("?!") == ""
+    assert fts_query("LR-5003") == '"lr 5003" OR "lr" OR "5003"'
+
+
+def test_common_terms_are_dropped_unless_nothing_would_be_left():
+    from ai_recall.search import common_terms
+
+    counts = {"the": 90, "how": 40, "vault": 3}
+    assert common_terms(["the", "how", "vault"], counts, 100) == {"the", "how"}
+    assert common_terms(["the", "how"], counts, 100) == set()
+    assert common_terms(["the"], {"the": 4}, 10) == set(), "a tiny index drops nothing below the floor"
+
+
+def test_a_snippet_without_matching_lines_skips_the_heading():
+    from ai_recall.search import snippet
+
+    assert snippet("## Rules\nNever write to the house file.", "unrelated words") == "Never write to the house file."
+    assert snippet("## Rules\nfirst\nthe word here", "word").startswith("... the word here")

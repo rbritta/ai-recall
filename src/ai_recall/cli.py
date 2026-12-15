@@ -120,7 +120,7 @@ def cmd_serve(args) -> int:
 
 
 def cmd_eval(args) -> int:
-    from .evaluate import check_gates, load_questions, report_markdown, run_eval
+    from .evaluate import check_gates, load_questions, report_markdown, run_eval, variants
 
     questions = load_questions(args.questions)
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
@@ -131,7 +131,9 @@ def cmd_eval(args) -> int:
             modes = [m for m in modes if m not in dropped]
             if dropped:
                 print("no embedder: measuring by words only", file=sys.stderr)
-        results = run_eval(r, questions, modes=modes, k=args.k)
+        fusions = [f.strip() for f in args.fusion.split(",")] if args.fusion else None
+        alphas = [float(a) for a in args.alpha.split(",")] if args.alpha else None
+        results = run_eval(r, questions, modes=variants(modes, fusions, alphas), k=args.k)
     finally:
         r.close()
     if args.json:
@@ -191,6 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--modes", default="keyword,semantic,hybrid")
     s.add_argument("-k", type=int, default=10)
     s.add_argument("--gate", action="append", metavar="METRIC=VALUE", help="fail below this, e.g. hit@3=0.8 or keyword.mrr=0.5")
+    s.add_argument("--fusion", help="measure hybrid with these fusions, e.g. convex,rrf")
+    s.add_argument("--alpha", help="measure hybrid with these weights for meaning, e.g. 0.3,0.5,0.7")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_eval)
     return p

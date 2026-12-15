@@ -130,3 +130,22 @@ def test_cli_init_sync_search_open_sources_eval(tmp_path, capsys):
     assert main(["--config", cfg, "eval", str(q), "--gate", "hit@1=1.1"]) == 1
     assert main(["--config", cfg, "open", "notes:zzz.md"]) == 2
     assert main(["--config", str(tmp_path / "missing.toml"), "sources"]) == 2
+
+
+def test_recorded_embedder_replays_and_records_only_when_asked(tmp_path, stub, monkeypatch):
+    from ai_recall.embedders import RecordedEmbedder
+
+    s = stub(lambda p, b: {"data": [{"index": i, "embedding": [1.0, float(len(t))]} for i, t in enumerate(b["input"])]})
+    cfg = {"path": "v.npz", "model": "m", "query_prefix": "q: ", "record_with": {"kind": "openai", "url": s.url, "model": "m"}}
+    monkeypatch.delenv("AI_RECALL_RECORD", raising=False)
+    try:
+        RecordedEmbedder(cfg, tmp_path).embed(["hello"])
+        raise AssertionError("a miss must fail without AI_RECALL_RECORD=1")
+    except EmbedderError as e:
+        assert "AI_RECALL_RECORD=1" in str(e)
+    monkeypatch.setenv("AI_RECALL_RECORD", "1")
+    made = RecordedEmbedder(cfg, tmp_path).embed(["hello", "hello"], query=True)
+    assert s.requests[0][1]["input"] == ["q: hello"], "prefixed once, asked once"
+    monkeypatch.delenv("AI_RECALL_RECORD")
+    again = RecordedEmbedder(cfg, tmp_path).embed(["hello"], query=True)
+    assert np.allclose(again[0], made[0], atol=1e-3) and len(s.requests) == 1
