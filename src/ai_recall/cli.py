@@ -111,7 +111,8 @@ def cmd_sources(args) -> int:
         return 0
     for s in rows:
         when = f", last changed {_local(s['last_indexed'], '%Y-%m-%d %H:%M')}" if s["last_indexed"] else ""
-        print(f"{s['name']:<16} {s['kind']:<8} {s['docs']:>7} docs {s['chunks']:>8} passages{when}  {s['where']}")
+        size = f"{'live, searched at query time':>27}" if s["live"] else f"{s['docs']:>7} docs {s['chunks']:>8} passages"
+        print(f"{s['name']:<16} {s['kind']:<8} {size}{when}  {s['where']}")
     print(f"embedder: {embedder}" + (f"; {missing} passages without a vector (run sync)" if missing else ""))
     return 0
 
