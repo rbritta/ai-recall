@@ -123,6 +123,7 @@ def test_cli_init_sync_search_open_sources_eval(tmp_path, capsys):
     assert main(["--config", cfg, "open", "notes:a.md"]) == 0
     assert "ships on Friday" in capsys.readouterr().out
     assert main(["--config", cfg, "sources"]) == 0
+    assert main(["sources", "--config", cfg]) == 0  # after the command too, as in `claude mcp add ... serve --config`
     assert "notes" in capsys.readouterr().out
     q = tmp_path / "q.jsonl"
     q.write_text(json.dumps({"id": "a", "q": "alpha", "relevant": ["notes:a.md"]}) + "\n")

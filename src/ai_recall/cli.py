@@ -149,22 +149,26 @@ def cmd_eval(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-recall", description="One search over everything you keep, by words and by meaning, with sources.")
     p.add_argument("--version", action="version", version=f"ai-recall {__version__}")
-    p.add_argument("--config", help="the recall.toml to use (default: $AI_RECALL_CONFIG, or the nearest recall.toml)")
+    config_help = "the recall.toml to use (default: $AI_RECALL_CONFIG, or the nearest recall.toml)"
+    p.add_argument("--config", help=config_help)
+    # --config also works after the command (`ai-recall serve --config x`); SUPPRESS keeps one given before it
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=argparse.SUPPRESS, help=config_help)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("init", help="write a starter recall.toml")
+    s = sub.add_parser("init", parents=[common], help="write a starter recall.toml")
     s.add_argument("--dir", default=".")
     s.add_argument("--force", action="store_true")
     s.set_defaults(fn=cmd_init)
 
-    s = sub.add_parser("sync", help="bring the index up to date")
+    s = sub.add_parser("sync", parents=[common], help="bring the index up to date")
     s.add_argument("--source", action="append", help="only this source (repeatable)")
     s.add_argument("--prune", action="store_true", help="also drop sources no longer in the config")
     s.add_argument("--no-embed", action="store_true", help="index words now, vectors later")
     s.add_argument("--every", type=float, metavar="SECONDS", help="keep running, syncing every SECONDS")
     s.set_defaults(fn=cmd_sync)
 
-    s = sub.add_parser("search", help="search")
+    s = sub.add_parser("search", parents=[common], help="search")
     s.add_argument("query")
     s.add_argument("-k", type=int, default=8)
     s.add_argument("--mode", choices=["hybrid", "keyword", "semantic"], default="hybrid")
@@ -175,20 +179,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--text", action="store_true", help="with --json, include each passage's full text")
     s.set_defaults(fn=cmd_search)
 
-    s = sub.add_parser("open", help="read the text behind a ref")
+    s = sub.add_parser("open", parents=[common], help="read the text behind a ref")
     s.add_argument("ref")
     s.add_argument("--context", type=int, default=1)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_open)
 
-    s = sub.add_parser("sources", help="what is indexed")
+    s = sub.add_parser("sources", parents=[common], help="what is indexed")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_sources)
 
-    s = sub.add_parser("serve", help="the MCP server, over stdio")
+    s = sub.add_parser("serve", parents=[common], help="the MCP server, over stdio")
     s.set_defaults(fn=cmd_serve)
 
-    s = sub.add_parser("eval", help="measure retrieval on a questions file")
+    s = sub.add_parser("eval", parents=[common], help="measure retrieval on a questions file")
     s.add_argument("questions")
     s.add_argument("--modes", default="keyword,semantic,hybrid")
     s.add_argument("-k", type=int, default=10)
