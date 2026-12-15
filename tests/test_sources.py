@@ -160,6 +160,34 @@ def test_a_live_source_can_set_its_weight(tmp_path):
     assert w == {"keyword": pytest.approx(0.3), "semantic": 0.7, "meaning": 0.7, "words": 0.25}
 
 
+def test_a_live_source_on_our_scale_joins_our_list(tmp_path):
+    (tmp_path / "plug.py").write_text(
+        textwrap.dedent("""
+        from ai_recall import Document, LiveSource
+
+        class Source(LiveSource):
+            def search(self, query, k, since=None, until=None):
+                return [(Document(key="w1", text="weak match", title="chat"), -0.5)]
+    """),
+        encoding="utf-8",
+    )
+    sources = [{"name": "docs", "kind": "folder", "path": "data"}, {"name": "chat", "kind": "python", "module": str(tmp_path / "plug.py")}]
+    r = make_recall(tmp_path, sources)
+    r.sync()
+    alone = {h.ref: h for h in r.search("rotate the keys", k=20)[0]}
+    assert alone["chat:w1"].ranks == {"chat": 1}, "on its own list, its weak score is still the top of that list"
+
+    sources[1]["join"] = "semantic"
+    r = make_recall(tmp_path / "j", sources)
+    r.sync()
+    hits = r.search("rotate the keys", k=20)[0]
+    joined = {h.ref: h for h in hits}
+    assert "chat" not in joined["chat:w1"].ranks and "semantic" in joined["chat:w1"].ranks
+    assert hits[-1].ref == "chat:w1", "its weak cosine now competes with ours"
+    with pytest.raises(ConfigError, match="join"):
+        make_recall(tmp_path / "bad", [{"name": "chat", "kind": "python", "module": str(tmp_path / "plug.py"), "join": "both"}])
+
+
 def test_an_indexed_plugin_source(tmp_path):
     (tmp_path / "plug.py").write_text(
         textwrap.dedent("""

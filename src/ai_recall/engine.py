@@ -84,6 +84,8 @@ class Recall:
         self.sources = {}
         for s in config.sources:
             self.sources[s["name"]] = make_source(s, config.root)
+            if s.get("join") not in (None, "keyword", "semantic"):
+                raise ConfigError(f'source {s["name"]!r}: join must be "keyword" or "semantic"')
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
         self.per_doc = int(config.search.get("per_doc", 2))
         self.common_share = float(config.search.get("common_share", 0.15))
@@ -242,8 +244,15 @@ class Recall:
                     item = ("l", name, doc.key)
                     live_docs[item] = doc
                     items.append((item, float(score)))
-                lists[name] = items
-        scores, ranks = fuse(lists, self.fusion, self.weights(live))
+                # a live source whose scores are on the same scale as one of ours (the same embedding model,
+                # say) joins that list, so its scores compete with ours directly instead of being normalized
+                # apart: a weak list of its own would otherwise get a top z-score of its own
+                join = self.sources[name].config.get("join")
+                if join and join in lists:
+                    lists[join] = sorted(lists[join] + items, key=lambda x: -x[1])
+                else:
+                    lists[name] = items
+        scores, ranks = fuse(lists, self.fusion, self.weights([n for n in live if n in lists]))
         hits, per = [], {}
         for item in sorted(scores, key=lambda i: -scores[i]):
             hit = self._hit(item, live_docs, query, scores[item], ranks[item])
