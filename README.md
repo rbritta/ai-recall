@@ -92,7 +92,7 @@ These sets are small: on 32 questions one question is 0.03, so min-max ahead at 
 
 **Fusion.** Each list's scores become standard scores (z-scores) over what it returned, then are combined: `alpha` for meaning (and live sources), `1 - alpha` for words. A passage missing from a list gets that list's lowest score. At most two passages per document come back, so one long file does not fill the page.
 
-**Live sources.** A service that already searches its own data (another index, a vector store, a memory system) is asked at query time and its list is fused in. One that fails is a warning; the search goes on with the others.
+**Live sources.** A service that already searches its own data (another index, a vector store, a memory system) is asked at query time and its list is fused in, weighted like meaning unless it sets its own `weight` (a live source that searches by words wants `1 - alpha`). One that fails is a warning; the search goes on with the others.
 
 ## Sources
 
@@ -127,6 +127,7 @@ name = "wiki"
 kind = "http"                        # live: POST {"query", "k", "since", "until"} -> {"results": [...]}
 url = "http://127.0.0.1:8080/search"
 open_url = "http://127.0.0.1:8080/doc"
+weight = 0.6                         # optional: its weight in the fusion (default: alpha)
 
 [[sources]]
 name = "memory"

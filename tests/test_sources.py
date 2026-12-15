@@ -145,6 +145,21 @@ def test_a_plugin_live_source_is_fused_and_a_failing_one_is_a_warning(tmp_path):
     assert {s["name"]: s["live"] for s in r.list_sources()} == {"docs": False, "mem": True, "bad": True}
 
 
+def test_a_live_source_can_set_its_weight(tmp_path):
+    (tmp_path / "plug.py").write_text("from ai_recall import LiveSource\n\nclass Source(LiveSource):\n    pass\n", encoding="utf-8")
+    r = make_recall(
+        tmp_path,
+        [
+            {"name": "docs", "kind": "folder", "path": "data"},
+            {"name": "meaning", "kind": "python", "module": "plug.py"},
+            {"name": "words", "kind": "python", "module": "plug.py", "weight": 0.25},
+        ],
+        search={"alpha": 0.7},
+    )
+    w = r.weights(["meaning", "words"])
+    assert w == {"keyword": pytest.approx(0.3), "semantic": 0.7, "meaning": 0.7, "words": 0.25}
+
+
 def test_an_indexed_plugin_source(tmp_path):
     (tmp_path / "plug.py").write_text(
         textwrap.dedent("""

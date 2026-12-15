@@ -243,8 +243,7 @@ class Recall:
                     live_docs[item] = doc
                     items.append((item, float(score)))
                 lists[name] = items
-        weights = {"keyword": 1 - self.alpha, "semantic": self.alpha, **{n: self.alpha for n in live}}
-        scores, ranks = fuse(lists, self.fusion, weights)
+        scores, ranks = fuse(lists, self.fusion, self.weights(live))
         hits, per = [], {}
         for item in sorted(scores, key=lambda i: -scores[i]):
             hit = self._hit(item, live_docs, query, scores[item], ranks[item])
@@ -258,6 +257,14 @@ class Recall:
             if len(hits) >= k:
                 break
         return hits, warnings
+
+    def weights(self, live) -> dict[str, float]:
+        """Each list's weight in the fusion: alpha for meaning, 1 - alpha for words, and a live source's own
+        `weight` when it sets one (a live source that searches by words wants 1 - alpha), alpha otherwise."""
+        w = {"keyword": 1 - self.alpha, "semantic": self.alpha}
+        for name in live:
+            w[name] = float(self.sources[name].config.get("weight", self.alpha))
+        return w
 
     def _hit(self, item, live_docs, query, score, ranks) -> Hit | None:
         if item[0] == "l":
