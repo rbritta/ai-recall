@@ -1,0 +1,396 @@
+"""Recall: the configuration, the index, the embedder and the sources, behind four calls.
+
+from ai_recall import Recall
+r = Recall.from_config("recall.toml")
+r.sync()                                   # bring the index up to date
+for hit in r.search("how do we rotate the keys"):
+    print(hit.ref, hit.snippet)
+print(r.open(hit.ref)["text"])
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from .chunking import MAX_CHARS, chunk_text
+from .config import Config, ConfigError, load_config
+from .embedders import EmbedderError, make_embedder, to_blob
+from .search import MODES, Hit, VectorIndex, breadcrumb, fts_query, fuse, iso, make_ref, parse_ref, snippet
+from .sources import make_source, parse_time
+from .store import Store
+
+
+@dataclass
+class SyncReport:
+    added: int = 0
+    changed: int = 0
+    removed: int = 0
+    unchanged: int = 0
+    chunks: int = 0
+    embedded: int = 0
+    missing_vectors: int = 0
+    errors: list[str] = field(default_factory=list)
+    seconds: float = 0.0
+
+    def __str__(self):
+        s = f"{self.added} added, {self.changed} changed, {self.removed} removed, {self.unchanged} unchanged; {self.chunks} chunks written, {self.embedded} embedded"
+        if self.missing_vectors:
+            s += f"; {self.missing_vectors} still without a vector"
+        s += f" ({self.seconds:.1f}s)"
+        return s
+
+
+class NotFound(LookupError):
+    pass
+
+
+def embed_text(title: str, heading: str, text: str) -> str:
+    """What is embedded for a chunk: its text, with the document title and heading path in front."""
+    head = breadcrumb(title, heading)
+    return f"{head}\n{text}" if head else text
+
+
+def text_hash(s: str) -> str:
+    return hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()
+
+
+def parse_when(value, end: bool = False) -> float | None:
+    """A time filter: ISO date or time, epoch seconds, or relative ("7d", "12h", "30m"). A bare date as
+    `until` means the end of that day."""
+    if value is None or value == "":
+        return None
+    s = str(value).strip()
+    if s[-1:] in ("d", "h", "m") and s[:-1].isdigit():
+        n = int(s[:-1])
+        return time.time() - {"d": 86400, "h": 3600, "m": 60}[s[-1]] * n
+    if end and len(s) == 10 and s[4] == "-" and s[7] == "-":
+        return (datetime.fromisoformat(s) + timedelta(days=1)).timestamp()
+    t = parse_time(s)
+    if t is None:
+        raise ValueError(f"not a time: {value!r} (use 2026-12-01, 2026-12-01T10:00, 7d or epoch seconds)")
+    return t
+
+
+class Recall:
+    def __init__(self, config: Config, log=None):
+        self.config = config
+        self.log = log or (lambda msg: print(msg, file=sys.stderr))
+        self.store = Store(config.index)
+        self.embedder = make_embedder(config.embedder)
+        self.sources = {}
+        for s in config.sources:
+            self.sources[s["name"]] = make_source(s, config.root)
+        self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
+        self.per_doc = int(config.search.get("per_doc", 2))
+        self.vectors = VectorIndex()
+
+    @classmethod
+    def from_config(cls, path=None, **kw) -> "Recall":
+        return cls(load_config(path), **kw)
+
+    def close(self):
+        self.store.close()
+
+    # sync -----------------------------------------------------------------------------------------
+
+    def sync(self, only: list[str] | None = None, prune: bool = False, embed: bool = True) -> SyncReport:
+        t0 = time.time()
+        rep = SyncReport()
+        store = self.store
+        if self.embedder.enabled and store.get_meta("embedder") != self.embedder.id:
+            if store.get_meta("embedder") is not None:
+                self.log(f"embedder changed to {self.embedder.id}: every vector will be made again")
+            store.clear_vectors()
+            store.set_meta("embedder", self.embedder.id)
+            store.bump()
+            store.commit()
+        for name, src in self.sources.items():
+            if only and name not in only:
+                continue
+            if src.live:
+                continue
+            try:
+                self._sync_source(name, src, rep)
+            except (ConfigError, OSError) as e:
+                rep.errors.append(f"{name}: {e}")
+                store.db.rollback()
+        if prune:
+            for name in set(store.stats()) - set(self.sources):
+                rep.removed += store.delete_source(name)
+                store.bump()
+                store.commit()
+        if embed and self.embedder.enabled:
+            self._embed_missing(rep)
+        rep.missing_vectors = store.count_missing_vectors() if self.embedder.enabled else 0
+        rep.seconds = time.time() - t0
+        return rep
+
+    def _sync_source(self, name, src, rep):
+        store = self.store
+        known = store.fingerprints(name)
+        seen = set()
+        changes = 0
+        for key, fp in src.scan():
+            seen.add(key)
+            if known.get(key) == fp:
+                rep.unchanged += 1
+                continue
+            doc = src.load(key)
+            if doc is None:
+                continue
+            chunks = chunk_text(doc.text, doc.kind, self.max_chars)
+            hashes = [text_hash(embed_text(doc.title, c.heading, c.text)) for c in chunks]
+            store.put_doc(name, doc, chunks, hashes)
+            rep.chunks += len(chunks)
+            if key in known:
+                rep.changed += 1
+            else:
+                rep.added += 1
+            changes += 1
+            if changes % 200 == 0:
+                store.bump()
+                store.commit()
+        gone = [k for k in known if k not in seen]
+        if gone:
+            store.delete_docs(name, gone)
+            rep.removed += len(gone)
+            changes += len(gone)
+        if changes:
+            store.bump()
+        store.commit()
+
+    def _embed_missing(self, rep):
+        store = self.store
+        total = store.count_missing_vectors()
+        done = 0
+        while True:
+            rows = store.missing_vectors(limit=max(self.embedder.batch * 4, 64))
+            if not rows:
+                break
+            texts = [embed_text(r["title"], r["heading"], r["text"]) for r in rows]
+            try:
+                vecs = self.embedder.embed(texts)
+            except EmbedderError as e:
+                rep.errors.append(f"embedder: {e}")
+                break
+            store.put_vectors([(r["hash"], to_blob(v)) for r, v in zip(rows, vecs)])
+            store.bump()
+            store.commit()
+            done += len(rows)
+            rep.embedded += len(rows)
+            if total > 500:
+                self.log(f"embedded {done}/{total}")
+
+    # search ---------------------------------------------------------------------------------------
+
+    def search(self, query: str, k: int = 8, mode: str = "hybrid", sources=None, since=None, until=None, per_doc=None, pool: int = 50):
+        """The best `k` hits. Returns (hits, warnings): a live source or embedder that fails is a warning."""
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {', '.join(MODES)}")
+        query = (query or "").strip()
+        if not query:
+            return [], []
+        if sources:
+            unknown = [s for s in sources if s not in self.sources]
+            if unknown:
+                raise ValueError(f"unknown sources: {', '.join(unknown)}; known: {', '.join(self.sources) or 'none'}")
+        t_since, t_until = parse_when(since), parse_when(until, end=True)
+        wanted = [n for n in self.sources if not sources or n in sources]
+        indexed = [n for n in wanted if not self.sources[n].live]
+        live = [n for n in wanted if self.sources[n].live]
+        per_doc = self.per_doc if per_doc is None else per_doc
+        lists: dict[str, list] = {}
+        warnings: list[str] = []
+        live_docs: dict = {}
+        if indexed and mode in ("keyword", "hybrid"):
+            match = fts_query(query)
+            if match:
+                lists["keyword"] = [("c", cid) for cid, _ in self.store.keyword(match, pool, indexed, t_since, t_until)]
+        if indexed and mode in ("semantic", "hybrid"):
+            if not self.embedder.enabled:
+                if mode == "semantic":
+                    raise ValueError("search by meaning needs an embedder: set [embedder] in the config")
+            else:
+                try:
+                    q = self.embedder.embed([query], query=True)[0]
+                    self.vectors.ensure(self.store)
+                    lists["semantic"] = [("c", cid) for cid, _ in self.vectors.search(q, pool, indexed, t_since, t_until)]
+                except EmbedderError as e:
+                    if mode == "semantic":
+                        raise
+                    warnings.append(f"by meaning skipped: {e}")
+        if mode == "hybrid":
+            for name in live:
+                try:
+                    found = self.sources[name].search(query, pool, t_since, t_until)
+                except Exception as e:  # a live source is someone else's service: never let it sink the search
+                    warnings.append(f"{name}: {e}")
+                    continue
+                items = []
+                for doc, _score in found:
+                    item = ("l", name, doc.key)
+                    live_docs[item] = doc
+                    items.append(item)
+                lists[name] = items
+        scores, ranks = fuse(lists)
+        hits, per = [], {}
+        for item in sorted(scores, key=lambda i: -scores[i]):
+            hit = self._hit(item, live_docs, query, scores[item], ranks[item])
+            if hit is None:
+                continue
+            doc_id = (hit.source, hit.key)
+            if per_doc and per.get(doc_id, 0) >= per_doc:
+                continue
+            per[doc_id] = per.get(doc_id, 0) + 1
+            hits.append(hit)
+            if len(hits) >= k:
+                break
+        return hits, warnings
+
+    def _hit(self, item, live_docs, query, score, ranks) -> Hit | None:
+        if item[0] == "l":
+            doc = live_docs[item]
+            return Hit(
+                ref=make_ref(item[1], doc.key),
+                source=item[1],
+                key=doc.key,
+                title=doc.title,
+                text=doc.text,
+                snippet=snippet(doc.text, query),
+                score=score,
+                time=doc.time,
+                uri=doc.uri,
+                ranks=ranks,
+            )
+        row = self.store.chunk(item[1])
+        if row is None:
+            return None
+        start, end = row["start_line"], row["end_line"]
+        location = (f"L{start}" if start == end else f"L{start}-L{end}") if start else ""
+        uri = row["uri"]
+        if uri.startswith("file:") and start:
+            uri = f"{uri}#L{start}"
+        return Hit(
+            ref=make_ref(row["source"], row["key"], start, end, row["ord"]),
+            source=row["source"],
+            key=row["key"],
+            title=row["title"],
+            heading=row["heading"],
+            location=location,
+            text=row["text"],
+            snippet=snippet(row["text"], query),
+            score=score,
+            time=row["time"],
+            uri=uri,
+            ranks=ranks,
+        )
+
+    # open -----------------------------------------------------------------------------------------
+
+    def open(self, ref: str, context: int = 1, max_chars: int = 12000) -> dict:
+        """The text behind a ref: the chunk it names with `context` chunks around it, or the document
+        from the start when the ref has no fragment."""
+        source, key, frag = parse_ref(ref)
+        src = self.sources.get(source)
+        if src is not None and src.live:
+            opener = getattr(src, "open", None)
+            doc = opener(key) if callable(opener) else None
+            if doc is None:
+                raise NotFound(f"{ref}: the live source {source!r} cannot open it")
+            text = doc.text[:max_chars]
+            return {
+                "ref": ref,
+                "source": source,
+                "key": key,
+                "title": doc.title,
+                "time": iso(doc.time),
+                "uri": doc.uri,
+                "text": text,
+                "truncated": len(doc.text) > max_chars,
+                "chunks": [],
+            }
+        d = self.store.doc(source, key)
+        if d is None:
+            raise NotFound(f"{ref}: not in the index")
+        chunks = self.store.doc_chunks(d["id"])
+        if not chunks:
+            raise NotFound(f"{ref}: the document has no text")
+        if frag and frag[0] == "lines":
+            hit = [i for i, c in enumerate(chunks) if c["start_line"] and c["start_line"] <= frag[2] and c["end_line"] >= frag[1]]
+        elif frag and frag[0] == "chunk":
+            hit = [i for i, c in enumerate(chunks) if c["ord"] == frag[1]]
+        else:
+            hit = [0]
+        if not hit:
+            raise NotFound(f"{ref}: no such place in {source}:{key} (it may have changed; search again)")
+        lo = max(0, hit[0] - (context if frag else 0))
+        hi = min(len(chunks) - 1, hit[-1] + context) if frag else len(chunks) - 1
+        parts, size, truncated = [], 0, False
+        for c in chunks[lo : hi + 1]:
+            if parts and size + len(c["text"]) > max_chars:
+                truncated = True
+                break
+            parts.append(c)
+            size += len(c["text"])
+        out_chunks = []
+        for c in parts:
+            loc = (
+                (f"L{c['start_line']}" if c["start_line"] == c["end_line"] else f"L{c['start_line']}-L{c['end_line']}")
+                if c["start_line"]
+                else ""
+            )
+            out_chunks.append(
+                {
+                    "ref": make_ref(source, key, c["start_line"], c["end_line"], c["ord"]),
+                    "location": loc,
+                    "heading": c["heading"],
+                    "text": c["text"],
+                }
+            )
+        return {
+            "ref": ref,
+            "source": source,
+            "key": key,
+            "title": d["title"],
+            "time": iso(d["time"]),
+            "uri": d["uri"],
+            "text": "\n\n".join(c["text"] for c in out_chunks),
+            "truncated": truncated or hi < len(chunks) - 1,
+            "chunks": out_chunks,
+        }
+
+    # sources --------------------------------------------------------------------------------------
+
+    def list_sources(self) -> list[dict]:
+        stats = self.store.stats()
+        out = []
+        for name, src in self.sources.items():
+            s = stats.get(name, {})
+            out.append(
+                {
+                    "name": name,
+                    "kind": src.kind if hasattr(src, "kind") else "python",
+                    "live": bool(src.live),
+                    "where": src.describe() if hasattr(src, "describe") else "",
+                    "docs": s.get("docs", 0),
+                    "chunks": s.get("chunks", 0),
+                    "last_indexed": iso(s.get("last_indexed")),
+                }
+            )
+        for name in set(stats) - set(self.sources):
+            out.append(
+                {
+                    "name": name,
+                    "kind": "removed from the config",
+                    "live": False,
+                    "where": "",
+                    "docs": stats[name]["docs"],
+                    "chunks": stats[name]["chunks"],
+                    "last_indexed": iso(stats[name]["last_indexed"]),
+                }
+            )
+        return out

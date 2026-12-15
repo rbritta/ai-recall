@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.recall/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+coverage.xml
+.ruff_cache/
+.local/
