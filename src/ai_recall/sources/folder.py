@@ -165,8 +165,9 @@ class FolderSource(Source):
             rel_dir = "" if rel_dir == "." else rel_dir + "/"
             if self.max_depth is not None and rel_dir.count("/") >= self.max_depth:
                 dirs[:] = []
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not _matches(rel_dir + d + "/", self.exclude)]
-            for f in files:
+            # sorted, so passages get the same ids, and equal scores the same order, on every file system
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not _matches(rel_dir + d + "/", self.exclude))
+            for f in sorted(files):
                 rel = rel_dir + f
                 if _matches(rel, self.include) and not _matches(rel, self.exclude):
                     yield rel, Path(folder) / f

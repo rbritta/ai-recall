@@ -239,7 +239,7 @@ class VectorIndex:
             rows = np.arange(n)
         limit = min(limit, len(scores) if subset else int(mask.sum()))
         top = np.argpartition(-scores, limit - 1)[:limit]
-        top = top[np.argsort(-scores[top])]
+        top = top[np.lexsort((top, -scores[top]))]  # equal scores: the lower row first, on any machine
         return [(int(self.ids[rows[i]]), float(scores[i])) for i in top]
 
 

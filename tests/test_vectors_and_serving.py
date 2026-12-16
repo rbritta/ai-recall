@@ -477,3 +477,26 @@ def test_float16_with_a_narrow_filter_ranks_like_float32():
         assert [i for i, _ in full] == [i for i, _ in half] and all(i % 10 == 0 for i, _ in half)
         assert np.allclose([s for _, s in full], [s for _, s in half], atol=1e-3)
     assert len(built["float16"].search(q, 50, sources=["notes"])) == 30, "never more than the filter keeps"
+
+
+def test_equal_scores_come_in_the_same_order_on_any_machine(tmp_path, monkeypatch):
+    """A file system that lists a folder in another order (Linux does) gives the same ids and the same ties."""
+    import os
+
+    import numpy as np
+
+    from ai_recall.search import VectorIndex
+
+    v = VectorIndex()
+    v.ids, v.sources, v.times = np.arange(12, dtype=np.int64), np.array(["s"] * 12, dtype=object), np.zeros(12)
+    v.matrix = np.ones((12, 4), dtype=np.float32)
+    assert [i for i, _ in v.search(np.ones(4, dtype=np.float32), 5)] == [0, 1, 2, 3, 4]
+
+    real_walk = os.walk
+    monkeypatch.setattr("ai_recall.sources.folder.os.walk", lambda p: ((f, d[::-1], fs[::-1]) for f, d, fs in real_walk(p)))
+    files = {f"{n}.md": "# Leave\n\nThe same words in every file.\n" for n in "dcab"}
+    r = make_recall(tmp_path, [{"name": "docs", "kind": "folder", "path": "data", "include": ["*.md"]}], files=files)
+    r.sync()
+    hits = r.search("same words", mode="keyword")[0]
+    r.close()
+    assert [h.ref.split("#")[0] for h in hits] == ["docs:a.md", "docs:b.md", "docs:c.md", "docs:d.md"]

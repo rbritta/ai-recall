@@ -325,7 +325,7 @@ class Store:
             args.append(until)
         sql = f"""SELECT c.id, bm25(chunks_fts, 2.0, 1.5, 1.0) AS rank FROM chunks_fts
                   JOIN chunks c ON c.id = chunks_fts.rowid JOIN docs d ON d.id = c.doc_id
-                  WHERE {" AND ".join(where)} ORDER BY rank LIMIT ?"""
+                  WHERE {" AND ".join(where)} ORDER BY rank, c.id LIMIT ?"""
         # an error goes up: the engine turns it into a warning, so "no results" never means "did not look"
         return [(r[0], r[1]) for r in self.db.execute(sql, (*args, limit))]
 
