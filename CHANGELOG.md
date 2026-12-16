@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+An index made by 0.1 is migrated in place on first use, keeping its vectors; its documents are read again on the next sync, because chunking changed.
+
+Fixed:
+
+- `open` served text from a source the configuration no longer names (until `sync --prune`), and `list_sources` announced it to the model.
+- A source that failed to sync stopped every other one, and ended `sync --every`. Each source now fails alone, as an error in the report; two syncs on one index no longer collide (one waits for the other).
+- Half an emoji in a document could take the MCP server down; a live source answering a non-finite score, an unreadable time or not a document sank the whole search; dates before 1970 failed on Windows.
+- Search by meaning used vectors of a previous model after the embedder changed, and the old vectors were deleted before the new set existed. Vectors are now kept per embedder.
+- A text the embedder refused stopped all embedding for good; an embedder that hung made every search wait its full timeout; an unset `${VAR}` in a URL was sent as text. The whole answer now has a deadline and a size cap.
+- In z-score fusion, a list that found a single passage (the one passage with an exact code) gave it no weight.
+- Folder patterns: `*` crossed folders in some patterns and not others; an upper-case extension was left out. `*` now stays in one folder and case is ignored.
+- Record sources: a key changed when a second file matched the glob, a repeated key dropped a record, a BOM dropped the first one, and a JSON array (a Slack export) was read as nothing.
+- A long line was cut in the middle of a word, with one ref for all its parts; line numbers moved after a form feed; a title could come from a code block.
+- Stale index: a change of a record's time or link, of a source's settings, or a file that became unreadable left the old text searchable.
+- The eval ignored the warnings of its searches, so with the embedder down "hybrid" measured words only; `#c` refs never counted.
+
+Changed:
+
+- Unknown keys anywhere in the configuration are refused with the closest known key, and values are range-checked.
+- `per_doc` puts a document's extra passages after the others instead of dropping them.
+- Rank fusion takes the lists' weights and a configurable `rrf_k`.
+- A live source without a `weight` weighs like words when there is no search by meaning.
+- Vectors are held in memory as float32 (about 25 times faster search); `vectors = "float16"` keeps the old footprint.
+- MCP: arguments of the wrong type get a plain answer; errors and warnings say what happened in general words, details go to stderr; web links reach the model; `open` sends its text once and gives the next ref; hits carry each list's raw score; a plugin's print no longer corrupts the protocol; `serve` fails before the handshake when the configuration cannot run.
+
+Added:
+
+- The eval prints a 95% bootstrap interval for each MRR, compares modes question by question (McNemar), reports targets missing from the index, and fails gates on searches that came back with warnings; `--json` has the refs of every question.
+- `scripts/bench.py`, and the measured numbers in the README.
+- `docs/SOURCES.md`: every source kind, the HTTP contract and the plugin contract.
+- The agent eval checks the server by behavior: it replays the recorded tool calls instead of fingerprinting the code.
+- The release workflow publishes to PyPI by trusted publishing.
+
 ## 0.1.0
 
 First release.

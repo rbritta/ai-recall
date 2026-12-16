@@ -1,9 +1,14 @@
+# The actions are pinned by commit; this proposes the new pins. The agent eval's npm packages are pinned on
+# purpose (they are part of what a recording is tied to), so they move only when the answers are recorded again.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: pip
     directory: /
     schedule:

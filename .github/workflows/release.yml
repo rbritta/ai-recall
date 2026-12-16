@@ -1,7 +1,9 @@
 name: Release
 
 # Tag a commit `vX.Y.Z` (the version in pyproject.toml) to test it, build the wheel and the sdist, attest
-# where they were built, and publish a GitHub Release whose notes are the CHANGELOG section of that version.
+# where they were built, publish a GitHub Release whose notes are the CHANGELOG section of that version,
+# and publish the same files to PyPI by trusted publishing (no token: PyPI trusts this workflow, in the
+# `pypi` environment, as configured once on pypi.org).
 on:
   push:
     tags: ['v*']
@@ -18,11 +20,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - name: Release notes (the tag must name the version)
@@ -42,8 +44,12 @@ jobs:
           python -m venv /tmp/wheel-check
           /tmp/wheel-check/bin/python -m pip install dist/*.whl
           test "$(/tmp/wheel-check/bin/ai-recall --version)" = "ai-recall ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
       - name: Provenance of the wheel and the sdist
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
       - name: Publish the GitHub Release
@@ -52,3 +58,18 @@ jobs:
         run: >-
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME"
           --notes-file release-notes.md --verify-tag ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
+
+  pypi:
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ai-recall
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

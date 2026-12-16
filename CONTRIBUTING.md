@@ -37,7 +37,7 @@ New passages or questions need new vectors: point `AI_RECALL_RECORD_URL` at an O
 
 ## The agent eval
 
-`examples/agent-eval` replays recorded answers of an agent that uses the MCP server. The recordings are tied to the server's code, the documents, the prompts and the model, so a change to any of them fails the `agent-eval` job until the answers are recorded again. Recording calls Claude (a Claude Code login or `ANTHROPIC_API_KEY`) and needs an embeddings endpoint serving bge-m3; [its README](examples/agent-eval/README.md) has the steps. Update the numbers in the README's agent table in the same commit.
+`examples/agent-eval` replays recorded answers of an agent that uses the MCP server. The recordings are tied to what the server offers (its tools and instructions), the documents, the prompts and the model; and `check_server.py` replays every tool call the agent made against the server as it is now. A change that alters any of these, or any result the agent saw, fails the `agent-eval` job until the answers are recorded again; a refactor that answers the same does not. Recording calls Claude (a Claude Code login or `ANTHROPIC_API_KEY`) and needs an embeddings endpoint serving bge-m3; [its README](examples/agent-eval/README.md) has the steps. `node table.js` prints the README's agent table from the recordings, and CI checks that the README shows it.
 
 ## Style
 

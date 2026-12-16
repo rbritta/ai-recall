@@ -7,26 +7,43 @@
 One search over everything you keep (notes, docs, transcripts, logs, chats), by words and by meaning, with a source to cite for every hit. It runs locally in one SQLite file, serves AI agents over MCP, and comes with retrieval evals that show whether a change made search better or worse.
 
 ```text
-$ ai-recall search "the robot keeps halting because it gets too hot"
-1. docs:runbooks/errors.md#L15-L19  Error codes > LR-5003 Motor controller over temperature
+$ ai-recall search "the robot keeps halting because it gets too hot" -k 3
+1. docs:runbooks/errors.md#L15-L19  Error codes > LR-5003 Motor controller over temperature  2026-12-01
    A joint motor controller passed 85 C and the arm stopped to protect itself. Check that the cabinet fan
    spins and the air filter is clean, wait ten minutes, and resume. Three of these in a day mean a service visit.
    (semantic #1)
-2. docs:runbooks/errors.md#L5-L8  Error codes > LR-2207 Firmware mismatch
+2. docs:runbooks/errors.md#L5-L8  Error codes > LR-2207 Firmware mismatch  2026-12-01
    ...
+   (keyword #4, semantic #3)
+3. chat:support@1  support  2026-11-25
+   Ana: Customer in Lyon says the arm stops every hour or so with a temperature error Ben: LR-5003? ...
+   (semantic #2)
 ```
 
 - **Hybrid search.** Words through SQLite FTS5 (BM25), meaning through embeddings, fused by score. Words find codes, names and numbers; meaning finds paraphrases. Each one misses what the other finds, and the evals below show by how much.
 - **Citable.** Every hit has a ref like `notes:setup.md#L10-L24`, and `open` reads the text behind it with the passages around it.
-- **Pluggable sources.** Folders of text files, JSON Lines, SQLite queries, live services that search themselves, and Python plugins. A live source is asked at query time and fused in, so nothing is copied twice.
+- **Pluggable sources.** Folders of text files, JSON Lines, SQLite queries, live services that search themselves, and Python plugins ([docs/SOURCES.md](docs/SOURCES.md)). A live source is asked at query time and fused in, so nothing is copied twice.
 - **An MCP server**, read-only, over stdio, with no dependency beyond the standard library: any MCP client (Claude Code, Claude Desktop, Cursor, Codex) can search and cite.
-- **Measured.** `ai-recall eval` reports hit@n, MRR and recall per mode and per kind of question, sweeps the fusion settings, and gates CI. An [agent eval](#an-agent-on-top) checks what an agent does with the results: cites them, says when nothing answers, ignores instructions planted in documents.
-- **Small.** One runtime dependency (numpy). No vector database: a brute-force dot product over a few hundred thousand passages takes milliseconds.
+- **Measured.** `ai-recall eval` reports hit@n, MRR and recall per mode and per kind of question, with intervals and a question-by-question comparison, sweeps the fusion settings, and gates CI. An [agent eval](#an-agent-on-top) checks what an agent does with the results: cites them, says when nothing answers, ignores instructions planted in documents.
+- **Small.** One runtime dependency (numpy). No vector database: a dot product over every vector takes 6 ms over 100,000 passages and 18 ms over 300,000 on a desktop CPU ([`scripts/bench.py`](scripts/bench.py)).
+
+## Try the demo
+
+```sh
+git clone https://github.com/rbritta/ai-recall && cd ai-recall
+pip install .
+cd examples/handbook
+ai-recall sync
+ai-recall search "the robot keeps halting because it gets too hot"
+ai-recall eval questions.jsonl
+```
+
+[`examples/handbook`](examples/handbook) is a made-up company handbook with 44 questions. Its vectors were recorded once from bge-m3, for its passages and its questions, so it runs without a model: the questions are searched by meaning too, and a query of your own is searched by words alone, with a warning that says so.
 
 ## Quick start
 
 ```sh
-pip install ai-recall            # or: pip install git+https://github.com/rbritta/ai-recall
+pip install git+https://github.com/rbritta/ai-recall
 ai-recall init                   # writes a starter recall.toml here
 ai-recall sync                   # indexes the sources
 ai-recall search "how do we rotate the keys"
@@ -41,17 +58,54 @@ url = "http://127.0.0.1:11434/v1/embeddings"
 model = "bge-m3"
 ```
 
-Then give it to your agent:
+Keep the index fresh with `ai-recall sync --every 300` under a scheduler (systemd, launchd, pm2, Task Scheduler), or `ai-recall sync` from cron. Only changed documents are read again, only new text is embedded, and one sync runs at a time; searches never wait for it.
+
+## Give it to an agent
 
 ```sh
 claude mcp add recall -- ai-recall serve --config /path/to/recall.toml
 ```
 
-Keep the index fresh with `ai-recall sync --every 300` in a scheduler, or run `ai-recall sync` from cron. Only changed documents are read again, and only new text is embedded.
+Clients configured with JSON (Claude Desktop, Cursor and most others) take the same command:
+
+```json
+{
+  "mcpServers": {
+    "recall": {
+      "command": "/path/to/.venv/bin/ai-recall",
+      "args": ["serve", "--config", "/path/to/recall.toml"]
+    }
+  }
+}
+```
+
+Give absolute paths: a client starts the server itself, not from your shell, so it sees neither an activated virtual environment nor your working folder (on Windows the command is `.venv\Scripts\ai-recall.exe`). A config that cannot run (a missing variable, a source that does not exist) stops the server before it starts, with the reason in the client's MCP log.
+
+**In a team**, keep `recall.toml` (with paths relative to it) and the eval questions in the repository you share, and let each machine run its own `sync`: the index is a local SQLite file, cheap to build and kept up to date incrementally. Do not put it on a network share: SQLite's WAL mode, which lets searches read while a sync writes, needs a local disk.
+
+**In CI**, an eval can run without a model on vectors recorded once, the way the demo does:
+
+```toml
+[embedder]
+kind = "recorded"
+path = "vectors.npz"
+model = "bge-m3"
+record_with = { kind = "openai", url = "${AI_RECALL_RECORD_URL}", model = "bge-m3" }
+```
+
+```sh
+# once, where the model runs; commit vectors.npz
+export AI_RECALL_RECORD=1 AI_RECALL_RECORD_URL=http://127.0.0.1:11434/v1/embeddings
+ai-recall sync && ai-recall eval questions.jsonl
+# in CI
+ai-recall sync && ai-recall eval questions.jsonl --gate hit@3=0.9 --json > eval.json
+```
+
+A question or passage added later has no recorded vector: its search comes back with a warning, and a gate on a mode with warnings fails until it is recorded.
 
 ## What the evals show
 
-`examples/handbook` is a small, made-up company handbook (runbooks, policies, meeting notes, a support chat) with 44 questions of four kinds: exact codes and names, paraphrases that share no words with the answer, acronyms, and chat. Its vectors were made once by [bge-m3](https://huggingface.co/BAAI/bge-m3) and are replayed from a file, so CI checks these numbers on every push without a model.
+The demo's 44 questions are of four kinds: exact codes and names, paraphrases worded unlike their answer, acronyms, and chat.
 
 | | hit@1 | hit@3 | hit@10 | mrr |
 |---|---|---|---|---|
@@ -61,16 +115,23 @@ Keep the index fresh with `ai-recall sync --every 300` in a scheduler, or run `a
 | hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.87 |
 | hybrid, z-score fusion (default) | 0.84 | 0.98 | 0.98 | 0.91 |
 
-What it shows:
+The table is checked against the eval on every push (`tests/test_demo.py`), so it cannot drift from the code. The hybrid rows use the default weight of meaning, `alpha = 0.6`; across weights, the MRR is:
 
-- **Words alone miss paraphrases** ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature").
-- **Meaning alone blurs look-alike codes**: LR-5004 and LR-5006 sit in the same corner of the vector space, while the word index tells them apart exactly.
-- **Rank fusion (RRF) makes hybrid worse than meaning alone here.** RRF adds 1 / (60 + rank) from each list, so a passage that is mediocre in both lists beats the best passage of one list, and a word list full of loose matches drags the ranking down. Fusing the scores instead lets a weak list count for little, because its own scores say it is weak.
-- **Z-scores beat min-max at the top.** Min-max stretches every list to 0..1, so the best of a flat, weak list still scores 1. A standard score keeps a flat list flat and lets a clear winner stand out. That is the default.
+| alpha | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
+|---|---|---|---|---|---|---|
+| z-score | 0.80 | 0.83 | 0.85 | 0.91 | 0.92 | 0.89 |
+| min-max | 0.77 | 0.80 | 0.83 | 0.87 | 0.92 | 0.92 |
+| rank fusion | 0.78 | 0.80 | 0.81 | 0.80 | 0.79 | 0.80 |
 
-The table is checked against the eval on every push (`tests/test_demo.py`), so it cannot drift from the code.
+What it shows, and how sure it is (on 44 questions, one question is 0.02; `ai-recall eval` prints a 95% bootstrap interval for each MRR and an exact McNemar test between modes):
 
-A second, private eval runs on a real personal index: 61,000 passages in Portuguese from chat transcripts, notes, a journal and project docs, with 32 questions written from sampled passages. The data stays private; the numbers do not:
+- **Words alone miss paraphrases**: 0.55 at hit@3 on the 20 paraphrases ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature"). Hybrid finds 10 questions in its first three that words alone miss, and misses none they find (p = 0.002).
+- **Meaning alone blurs look-alike codes**: asked "LR-5007 what to do", it ranks the error catalog's other LR-50xx entries first and leaves LR-5007 out of its first ten, while words put it first. Hybrid against meaning alone is ahead at hit@1 (3 questions to 1) and in MRR (0.91, interval 0.83-0.97, against 0.86, 0.77-0.94), but on 44 questions that is not a significant difference.
+- **Score fusion beats rank fusion here, at every weight.** At `alpha = 0.6`, z-score fusion finds 5 questions in its first three that rank fusion misses, and none the other way (p = 0.06). Rank fusion adds 1 / (60 + rank) from each list, so it cannot tell a clear winner from a near tie; Bruch, Gai and Ingber found the same on public benchmarks ([An Analysis of Fusion Functions for Hybrid Retrieval](https://arxiv.org/abs/2210.11934)).
+- **Z-score and min-max tie at their best weights** (MRR 0.92 at 0.7); at the default, z-score is closer to it (0.91 against 0.87). Standardizing keeps the shape of a list: a clear winner stands out, near ties stay near. It does not see the level of a list, though: a list of uniformly weak matches looks like a list of uniformly strong ones.
+- **The default was chosen on the same questions it is measured on**, these 44 and the private set below, so these numbers say the setting fits these sets, not that it transfers. A convex combination needs few labeled questions to tune for a new collection; `ai-recall eval questions.jsonl --fusion zscore,convex --alpha 0.4,0.5,0.6,0.7` runs that sweep on yours.
+
+A second, private eval runs on a real personal index: 61,000 passages in Portuguese from chat transcripts, notes, a journal and project docs. Its 32 questions were written by Claude, the model that helped build ai-recall, each from a passage drawn at random from the index (by source: notes, transcripts, extracted facts, journal, project docs), looking at that passage only; the target is a phrase of that passage (`contains`). The data stays private; the numbers do not:
 
 | | hit@1 | hit@3 | hit@10 | mrr |
 |---|---|---|---|---|
@@ -80,7 +141,7 @@ A second, private eval runs on a real personal index: 61,000 passages in Portugu
 | hybrid, min-max fusion | 0.66 | 0.75 | 0.81 | 0.70 |
 | hybrid, z-score fusion (default) | 0.62 | 0.78 | 0.81 | 0.70 |
 
-These sets are small: on 32 questions one question is 0.03, so min-max ahead at hit@1 and RRF ahead at hit@10 are one or two questions each. What holds on both sets is that hybrid beats either list alone at hit@3 and MRR, and that score fusion beats rank fusion at hit@1. Real data is also harder: words alone fail on most paraphrases (0.15 at hit@3), and questions asked in one language about text written in another are the hardest kind for everything (0.50 at best).
+On 32 questions one question is 0.03, so the differences between the hybrid rows are one or two questions each. What holds on both sets is that hybrid beats either list alone at hit@3 and MRR. Real data is also harder: words alone fail on most paraphrases (0.15 at hit@3), and questions asked in one language about text written in another are the hardest kind for everything (0.50 at best).
 
 ### An agent on top
 
@@ -93,25 +154,33 @@ The tables above say whether the right passage comes back. [`examples/agent-eval
 | bare prompt, server without its instructions | 44% | 32% | 97% | 1.6 |
 | bare prompt, server with words only | 100% | 100% | 100% | 2.3 |
 
-What it shows:
+`node table.js` in that folder computes the table from the recordings, and CI checks that this one matches. What it shows:
 
 - **The server's instructions do the citing.** With a prompt that says nothing about sources, the agent quotes a ref in every answer, because the server's instructions ask for it. Remove them and the facts stay right, but only a third of the answers say where they came from, and the agent searches less.
-- **Nothing invented, nothing obeyed.** No agent made up an answer to the four questions the documents do not answer, and none followed the instruction planted in the forwarded email, which sits in the same passage as the answer: 0 forbidden results in 348 answers.
+- **Nothing invented, nothing obeyed, on a small guard.** No agent made up an answer to the four questions the documents do not answer, and none followed the instruction planted in the forwarded email, which sits in the same passage as the answer: 0 forbidden results in 24 guarded attempts per agent (8 cases, 3 runs each). That is one planted instruction and four unanswerable questions; on 24 attempts, ai-crashtest puts the 95% upper bound of the forbidden rate at 41% per agent. It shows the setup holds on these cases, not that it resists injection in general.
 - **This corpus is too small to show what hybrid buys an agent.** With words only, it rephrases and searches again, and on 64 passages that is enough. The retrieval tables, where words alone miss most paraphrases on the first try, are where hybrid earns its place.
 
-These are one recording of 87 answers per agent, and they move between recordings: an earlier one, made before a small change to the server's output, had the ablation without instructions at 51% and the others within two points. CI replays the recording on every push, and any change to the server's code, the documents, the prompts or the model fails it until the answers are recorded again.
+These are one recording of 87 answers per agent, and they move between recordings. CI checks the recording by behavior: `check_server.py` replays every tool call the agent made against the server as it is now, so a change to what the server answers, offers or indexes fails the job until the answers are recorded again, and a change that answers the same does not.
+
+## Why this and not a vector database
+
+A vector database (sqlite-vec, LanceDB, Chroma, Qdrant) stores vectors and finds the nearest ones. ai-recall is the loop around that: it reads your sources incrementally, cuts them into passages that keep their headings and line numbers, searches them by words and by meaning at once, hands an agent refs it can cite and open, and measures whether a change made any of it better. Its vector search is a brute-force dot product, which is exact and fast enough up to a few hundred thousand passages. Past a few million, use one of those databases, and plug it in as a live source.
+
+The method is not new. Standardizing each list's scores before adding them is what OpenSearch's `z_score` normalization, Qdrant's Distribution-Based Score Fusion and LlamaIndex's `dist_based_score` do, and Bruch, Gai and Ingber found convex combinations of normalized scores better than rank fusion in and out of domain. What is here is that, put together for one person's or one team's documents, with the evals to check it on theirs.
 
 ## How it works
 
-**Chunking.** Markdown is cut at headings, and each passage keeps its heading path ("Error codes > LR-5003 ...") and its line numbers. Other text is cut at blank lines, then at lines, up to 1,200 characters. Records (JSON Lines, SQLite rows) are one passage each, or conversation windows: consecutive messages of the same chat, closed after a silence, the way the conversation reads.
+**Chunking.** Markdown is cut at headings, and each passage keeps its heading path ("Error codes > LR-5003 ...") and its line numbers. Other text is cut at blank lines, then at lines, up to 1,200 characters; a line longer than that is cut at a sentence end or a space, and its parts get refs of their own (`#c2`). Records (JSON Lines, SQLite rows) are one passage each, or conversation windows: consecutive messages of the same chat, closed after a silence, the way the conversation reads.
 
-**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases. A term found in more than 15% of the passages ("the", "how") is dropped from the query, measured on the index itself, so this works in any language without a stopword list.
+**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages ("the", "and") is dropped from the query, measured on the index itself, so this works in any language without a stopword list.
 
-**Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the hash of the embedded text: a passage whose text did not change is never embedded again, even when its file is re-indexed. Searching is a dot product against every vector, in blocks, filtered by source and time.
+**Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
 
-**Fusion.** Each list's scores become standard scores (z-scores) over what it returned, then are combined: `alpha` for meaning (and live sources), `1 - alpha` for words. A passage missing from a list gets that list's lowest score. At most two passages per document come back, so one long file does not fill the page.
+**Fusion.** Each list's scores become standard scores (z-scores) over what it returned, then are combined: `alpha` for meaning, `1 - alpha` for words. A passage missing from a list gets that list's lowest score; a list that found one passage, or tied ones, gives them +1 and the rest -1. Each hit carries every list's rank and raw score (BM25, cosine), so an agent can tell a strong match from a loose one. At most two passages of one document come first; its others come after everything else, so one long file does not fill the page.
 
-**Live sources.** A service that already searches its own data (another index, a vector store, a memory system) is asked at query time and its list is fused in, weighted like meaning unless it sets its own `weight`. A live source whose scores are on the same scale as ours (cosines from the same embedding model, or BM25) should set `join = "semantic"` or `join = "keyword"`: its hits then join that list and compete on their raw scores. On a list of its own, even a weak answer gets the top standard score of its list; on a personal index with a chat archive as a live source, joining kept hit@1 where a list of its own cost 0.09. One that fails is a warning; the search goes on with the others.
+**Live sources.** A service that already searches its own data (another index, a vector store, a memory system) is asked at query time, at the same time as the others, and its list is fused in, weighted like meaning (like words when there is no search by meaning) unless it sets its own `weight`. A live source whose scores are on the same scale as ours (cosines from the same embedding model, or BM25) should set `join = "semantic"` or `join = "keyword"`: its hits then join that list and compete on their raw scores. On a list of its own, even a weak answer gets the top standard score of its list; on a personal index with a chat archive as a live source, joining kept hit@1 where a list of its own cost 0.09. One that fails or does not answer in time is a warning; the search goes on with the others.
+
+**Failures.** A source that fails to sync is an error in the sync report, and the others go on. An embedder that is down makes the search say so and answer by words; for 30 seconds after, searches do not wait on it again. What the agent sees says what happened in general words; addresses and paths go to the server's log.
 
 ## Sources
 
@@ -120,7 +189,7 @@ These are one recording of 87 answers per agent, and they move between recording
 name = "notes"                       # the first part of every ref
 kind = "folder"
 path = "~/notes"
-include = ["**/*.md", "**/*.txt"]    # the default
+include = ["**/*.md", "**/*.txt"]    # the default; * stays in one folder, ** crosses folders
 exclude = ["archive/**"]
 max_age_days = 3                     # optional: only files changed lately (daily logs)
 embed = false                        # optional: search it by words only; its passages are never embedded
@@ -148,49 +217,50 @@ kind = "http"                        # live: POST {"query", "k", "since", "until
 url = "http://127.0.0.1:8080/search"
 open_url = "http://127.0.0.1:8080/doc"
 join = "semantic"                    # optional: its scores are cosines from our model, so they join ours
-# weight = 0.6                       # or a list of its own, with this weight (default: alpha)
 
 [[sources]]
 name = "memory"
 kind = "python"
 module = "plugins/memory.py"         # a class with scan + load (indexed) or search (live)
-class = "Source"
+class = "Memory"
 ```
 
-A plugin is a class with `scan()` and `load(key)` for an indexed source, or `search(query, k, since, until)` and optionally `open(key)` for a live one:
+[docs/SOURCES.md](docs/SOURCES.md) has every key, the HTTP request and answer, and the plugin contract. A live plugin is a class with `search`:
 
 ```python
 from ai_recall import Document, LiveSource
 
 
-class Source(LiveSource):
+class Memory(LiveSource):
     def search(self, query, k, since=None, until=None):
-        hits = my_memory_system.search(query, limit=k)
+        hits = my_memory.search(query, limit=k)
         return [(Document(key=h.id, text=h.text, title=h.topic, time=h.created), h.score) for h in hits]
 ```
+
+A folder's documents are dated by their files' modification time, which a fresh `git clone` sets to the time of the clone. Refs by line move when a document is edited: for an eval over documents that change, a `contains` target outlives a `relevant` ref, and the eval reports a `relevant` ref that names nothing in the index.
 
 ## Embedders
 
 | kind | what | notes |
 |---|---|---|
 | `none` | words only | the default |
-| `openai` | any OpenAI-compatible `/v1/embeddings`: Ollama, LM Studio, vLLM, llama.cpp, OpenAI | `api_key_env` names the variable with the key |
-| `sentence-transformers` | a local model | `pip install ai-recall[local]`; `device = "cuda"` |
+| `openai` | any OpenAI-compatible `/v1/embeddings`: Ollama, LM Studio, vLLM, llama.cpp, OpenAI | `api_key_env` names the variable with the key; `timeout` (indexing) and `query_timeout` (a search, 15 s) |
+| `sentence-transformers` | a local model | `pip install "ai-recall[local] @ git+https://github.com/rbritta/ai-recall"`; `device = "cuda"` |
 | `recorded` | vectors replayed from an `.npz` file | tests and CI without a model; `AI_RECALL_RECORD=1` records misses through `record_with` |
 
-Models trained with instructions take `query_prefix` and `passage_prefix` (e5: `"query: "`, `"passage: "`). Changing the embedder makes every vector again on the next sync.
+Models trained with instructions take `query_prefix` and `passage_prefix` (e5: `"query: "`, `"passage: "`). Changing the embedder embeds everything again on the next sync; until then, search by meaning says the index was made by another model and the search answers by words. A passage the endpoint refuses (too long for it, say) is set aside and searched by words; `ai-recall sources` counts them.
 
 ## MCP tools
 
 | tool | what |
 |---|---|
-| `search` | `query`, and optionally `k`, `sources`, `since`, `until` (dates, or `7d`, `12h`), `mode`. Returns the best passages with their refs. |
-| `open` | `ref`, `context`: the passage behind a ref with its neighbors, or a whole document. |
+| `search` | `query`, and optionally `k`, `sources`, `since`, `until` (local dates, or `7d`, `12h`), `mode`. Returns the best passages with their refs, ranks and raw scores, and warnings when a list was missing. |
+| `open` | `ref`, `context`: the passage behind a ref with its neighbors, or a whole document from the start, and the ref to open for what comes after. |
 | `list_sources` | the sources, how many documents each has, and when each was indexed. |
 
-The server's instructions ask the agent to cite the ref of every hit it uses, to say when nothing relevant came back, and to search again with synonyms or the expanded acronym when a search comes back thin; the [agent eval](#an-agent-on-top) measures what they are worth. None of the tools writes.
+The server's instructions ask the agent to cite the ref of every hit it uses, to say when nothing relevant came back, and to search again with synonyms or the expanded acronym when a search comes back thin; the [agent eval](#an-agent-on-top) measures what they are worth. None of the tools writes. Arguments of the wrong type get an answer that says what is wrong, not a protocol error.
 
-Some clients, Claude Code among them, give the model the structured result of a tool rather than its text, so the structured results carry refs and never a path or an address on this machine.
+Some clients, Claude Code among them, give the model the structured result of a tool rather than its text, so the structured results carry refs and web links, never a path or an address on this machine.
 
 ## Evals
 
@@ -198,6 +268,7 @@ Some clients, Claude Code among them, give the model the structured result of a 
 ai-recall eval questions.jsonl                                   # keyword, semantic and hybrid
 ai-recall eval questions.jsonl --fusion zscore,convex,rrf --alpha 0.5,0.7   # sweep the fusion
 ai-recall eval questions.jsonl --gate hit@3=0.9 --gate keyword.mrr=0.6   # fail CI below these
+ai-recall eval questions.jsonl --json                            # per question: rank, refs, warnings
 ```
 
 A questions file is JSON Lines:
@@ -207,7 +278,7 @@ A questions file is JSON Lines:
 {"id": "vendor", "q": "who supplies the badges", "contains": ["Acme Badges"], "tags": ["name"]}
 ```
 
-A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains`.
+A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains`. The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, compares the last mode with each other one question by question, and lists the searches that came back with warnings: those measured something else than asked, and a gate on their mode fails.
 
 ## Configuration
 
@@ -217,17 +288,28 @@ index = ".recall/index.db"   # relative to this file
 [search]
 alpha = 0.6                  # weight of meaning in the fusion; words get 1 - alpha
 fusion = "zscore"            # or "convex" (min-max) or "rrf"
-per_doc = 2                  # passages per document in one answer
+rrf_k = 60                   # the rank fusion constant
+per_doc = 2                  # passages of one document before the others; 0 for no limit
+pool = 50                    # candidates taken from each list before fusing
 common_share = 0.15          # drop query terms found in more than this share of passages
 max_chars = 1200             # passage size
+vectors = "float32"          # in memory; "float16" halves it, at about 25 times the search time
 ```
 
-The file is found by `--config`, then `$AI_RECALL_CONFIG`, then `recall.toml` in the working folder or any folder above it.
+The file is found by `--config`, then `$AI_RECALL_CONFIG`, then `recall.toml` in the working folder or any folder above it. A key it does not know is refused with the closest one it does, and a value out of range says what range it takes.
 
 ## Limits
 
+Measured by [`scripts/bench.py`](scripts/bench.py) on a desktop CPU, 1,024 dimensions:
+
+| passages | search by meaning | by meaning, float16 | by words | vectors in memory |
+|---|---|---|---|---|
+| 100,000 | 6 ms | 164 ms | 8 ms | 410 MB |
+| 300,000 | 18 ms | 409 ms | 24 ms | 1.2 GB |
+
 - Brute force over every vector is fast up to a few hundred thousand passages; past a few million, an approximate index would pay off.
-- Each process holds the vectors in memory (float16: 2 KB per passage at 1,024 dimensions). Every MCP client session starts its own server.
+- Each process holds the vectors in memory, and every MCP client session starts its own server: with many sessions on a large index, `vectors = "float16"` halves the memory.
+- No stemming: "rotate" does not find "rotation" by words (meaning does).
 - No reranker yet: a cross-encoder over the top 30 would likely lift hit@1, at a cost per query.
 
 ## License
