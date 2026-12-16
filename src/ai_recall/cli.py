@@ -150,7 +150,7 @@ def cmd_serve(args) -> int:
 
 
 def cmd_eval(args) -> int:
-    from .evaluate import check_gates, load_questions, missing_targets, parse_gate, report_markdown, run_eval, variants
+    from .evaluate import check_gates, configured, load_questions, missing_targets, parse_gate, report_markdown, run_eval, variants
 
     questions = load_questions(args.questions)
     modes = _choices(args.modes, MODES, "--modes")
@@ -173,14 +173,16 @@ def cmd_eval(args) -> int:
             if not modes:
                 raise ValueError("nothing left to measure: semantic needs an embedder; add keyword or hybrid to --modes")
         missing = missing_targets(r, questions)
-        results = run_eval(r, questions, modes=variants(modes, fusions, alphas), k=args.k)
+        entries = variants(modes, fusions, alphas)
+        reference = configured(entries, r)
+        results = run_eval(r, questions, modes=entries, k=args.k)
     finally:
         r.close()
     if args.json:
         out = {m: {"metrics": res.metrics(k=args.k), "questions": res.per_question} for m, res in results.items()}
         print(json.dumps({"modes": out, "missing_targets": missing}, ensure_ascii=False, indent=2))
     else:
-        print(report_markdown(results, questions, k=args.k, missing=missing))
+        print(report_markdown(results, questions, k=args.k, missing=missing, reference=reference))
     for line in missing:
         print(f"not in the index: {line}", file=sys.stderr)
     failures = check_gates(results, args.gate or [], k=args.k)

@@ -140,6 +140,14 @@ class ModeResult:
         return m
 
 
+def configured(entries: list[tuple[str, str, dict]], recall) -> str | None:
+    """The label of the hybrid entry measured at the settings `recall` has, if one was measured."""
+    for label, mode, settings in entries:
+        if mode == "hybrid" and all(getattr(recall, name) == value for name, value in settings.items()):
+            return label
+    return None
+
+
 def variants(modes, fusions=None, alphas=None) -> list[tuple[str, str, dict]]:
     """(label, mode, settings) to measure: hybrid once per fusion and alpha asked for."""
     out = []
@@ -213,7 +221,11 @@ def paired(a: ModeResult, b: ModeResult, cut: int = 3) -> tuple[int, int, float]
     return wins, losses, min(1.0, 2 * tail)
 
 
-def report_markdown(results: dict[str, ModeResult], questions: list[Question], k: int = 10, missing: list[str] | None = None) -> str:
+def report_markdown(
+    results: dict[str, ModeResult], questions: list[Question], k: int = 10, missing: list[str] | None = None, reference: str | None = None
+) -> str:
+    """The eval as markdown. `reference` is the mode the others are compared with, question by question
+    (default: the last one); in a sweep, give the one at the configured settings."""
     modes = list(results)
     first = results[modes[0]].metrics(k=k)
     cols = [c for c in first if c != "ms"] + ["ms"]
@@ -228,11 +240,13 @@ def report_markdown(results: dict[str, ModeResult], questions: list[Question], k
         lo, hi = bootstrap_mrr(results[m])
         cells = " | ".join(f"{met[c]:.0f}" if c == "ms" else f"{met[c]:.2f}" for c in cols)
         out.append(f"| {m} | {cells} | {lo:.2f}-{hi:.2f} |")
-    last = modes[-1]
+    last = reference if reference in results else modes[-1]
     cut = 3 if k >= 3 else 1
     if len(modes) > 1:
         out += ["", f"{last} against each, question by question (hit@{cut}):", ""]
-        for m in modes[:-1]:
+        for m in modes:
+            if m == last:
+                continue
             wins, losses, p = paired(results[last], results[m], cut)
             out.append(f"- {m}: {last} finds {wins} it misses, misses {losses} it finds (McNemar p = {p:.2f})")
     tags = sorted({t for q in questions for t in q.tags})

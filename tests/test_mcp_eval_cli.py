@@ -155,3 +155,19 @@ def test_recorded_embedder_replays_and_records_only_when_asked(tmp_path, stub, m
     monkeypatch.delenv("AI_RECALL_RECORD")
     again = RecordedEmbedder(cfg, tmp_path).embed(["hello"], query=True)
     assert np.allclose(again[0], made[0], atol=1e-3) and len(s.requests) == 1
+
+
+def test_a_sweep_is_compared_with_the_configured_setting(tmp_path, capsys):
+    write(tmp_path, {"notes/a.md": "# Alpha\n\nThe alpha release ships on Friday.\n"})
+    assert main(["init", "--dir", str(tmp_path)]) == 0
+    cfg = str(tmp_path / "recall.toml")
+    (tmp_path / "recall.toml").write_text((tmp_path / "recall.toml").read_text().replace('path = "."', 'path = "notes"'))
+    assert main(["--config", cfg, "sync"]) == 0
+    q = tmp_path / "q.jsonl"
+    q.write_text(json.dumps({"id": "a", "q": "alpha", "relevant": ["notes:a.md"]}) + "\n")
+    capsys.readouterr()
+    assert main(["--config", cfg, "eval", str(q), "--modes", "keyword,hybrid", "--fusion", "zscore,rrf", "--alpha", "0.6,0.8"]) == 0
+    out = capsys.readouterr().out
+    # the default is z-score at 0.6, the first of four sweep rows; before this, the last row (rrf at 0.8) was the reference
+    assert "hybrid (fusion zscore, alpha 0.6) against each" in out
+    assert "- hybrid (fusion rrf, alpha 0.8):" in out
