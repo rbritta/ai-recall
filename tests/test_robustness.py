@@ -228,3 +228,42 @@ def test_a_change_in_settings_or_in_a_records_time_is_indexed_again(tmp_path):
         assert r.sync().changed == 1, "only the time changed, and that is a change"
     finally:
         r.close()
+
+
+def test_record_keys_stay_put_and_nothing_is_dropped_in_silence(tmp_path):
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    rows = [{"id": 7, "text": "printer jam on floor two"}, {"id": 7, "text": "invoice for the printer"}]
+    (exports / "2026-11.jsonl").write_text("\ufeff" + "\n".join(json.dumps(r) for r in rows) + "\nnot json\n[1, 2]\n", encoding="utf-8")
+    src = {"name": "t", "kind": "jsonl", "path": "exports/*.jsonl"}
+    r = recall_for(tmp_path, [src])
+    try:
+        rep = r.sync()
+        assert rep.added == 2, "a byte order mark does not cost the first record, and a repeated id costs nothing"
+        assert sorted(h.key for h in r.search("printer", mode="keyword")[0]) == ["2026-11.jsonl:7", "2026-11.jsonl:7~2"]
+        assert any("2 line(s) left out" in n for n in rep.notes) and any("repeat the key" in n for n in rep.notes)
+        (exports / "2026-12.jsonl").write_text(json.dumps({"id": 1, "text": "a new month"}) + "\n", encoding="utf-8")
+        rep = r.sync()
+        assert (rep.added, rep.removed) == (1, 0), "a second file does not rename the keys of the first"
+        assert r.open("t:2026-11.jsonl:7")["text"] == "printer jam on floor two"
+    finally:
+        r.close()
+
+
+def test_a_slack_export_and_an_empty_glob(tmp_path):
+    channel = tmp_path / "export" / "general"
+    channel.mkdir(parents=True)
+    messages = [{"type": "message", "user": "U1", "text": "the deploy is at five", "ts": "1764583200.000100"}, {"type": "channel_join"}]
+    (channel / "2026-12-01.json").write_text(json.dumps(messages, indent=2), encoding="utf-8")
+    sources = [
+        {"name": "slack", "kind": "jsonl", "path": "export/**/*.json", "id": "ts", "time": "ts", "title": "user"},
+        {"name": "none", "kind": "jsonl", "path": "nothing/*.jsonl"},
+    ]
+    r = recall_for(tmp_path, sources)
+    try:
+        rep = r.sync()
+        assert rep.added == 1 and not rep.errors
+        assert r.search("deploy", mode="keyword")[0][0].ref == "slack:general/2026-12-01.json:1764583200.000100"
+        assert "none: no documents (check its path and patterns)" in rep.notes
+    finally:
+        r.close()

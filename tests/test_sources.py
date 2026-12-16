@@ -53,7 +53,7 @@ def test_jsonl_records_map_fields_and_templates(tmp_path):
     assert r.sources["tickets"].skipped == 2
 
 
-def test_jsonl_keys_carry_the_file_when_there_are_several(tmp_path):
+def test_jsonl_keys_carry_the_file_with_a_glob(tmp_path):
     jsonl(tmp_path / "data" / "a" / "x.jsonl", [{"id": 1, "text": "same id here"}])
     jsonl(tmp_path / "data" / "b" / "y.jsonl", [{"id": 1, "text": "same id there"}])
     r = make_recall(tmp_path, [{"name": "j", "kind": "jsonl", "path": "data/**/*.jsonl"}], embedder=False, files={})

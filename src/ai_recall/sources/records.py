@@ -3,7 +3,7 @@
     [[sources]]
     name = "tickets"
     kind = "jsonl"
-    path = "exports/*.jsonl"         # a file or a glob
+    path = "exports/*.jsonl"         # a file or a glob; a .json file holding an array works too
     id = "id"                        # a field; without it, the line number
     text = "{subject}\\n{body}"       # a field ("body"), a dotted path ("message.text") or a template
     title = "subject"
@@ -23,6 +23,11 @@ records of the same group into one document, the way a conversation reads:
 
 A window closes when the group changes, after `gap` seconds of silence, or when it is full. Each line
 is "title: text", so the speaker stays in the text.
+
+A key is the `id` field, or the line (L12) or position (r12) without one. With a glob, every key starts
+with its file (`2026-12.jsonl:7`), so the keys of one file do not change when another file arrives. Two
+records with the same key are both kept, the second as `7~2`, and the sync report says so, as it says how
+many lines were not JSON objects.
 """
 
 from __future__ import annotations
@@ -79,6 +84,7 @@ class RecordSource(Source):
         if self.window is not None and not isinstance(self.window, dict):
             raise ConfigError(f'source {name!r}: `window` is a table, e.g. {{ group = "chat", gap = 1200 }}')
         self.skipped = 0
+        self.repeated = 0
         self._docs: dict[str, Document] = {}
 
     def records(self):
@@ -156,14 +162,28 @@ class RecordSource(Source):
             yield close()
 
     def scan(self):
-        self.skipped = 0
+        self.skipped = self.repeated = 0
         self._docs = {}
+        seen: dict[str, int] = {}
         for doc in self._documents():
+            if doc.key in seen:
+                self.repeated += 1
+                seen[doc.key] += 1
+                doc.key = f"{doc.key}~{seen[doc.key]}"
+            seen.setdefault(doc.key, 1)
             self._docs[doc.key] = doc
             yield doc.key, doc.fingerprint
 
     def load(self, key):
         return self._docs.get(key)
+
+    def notes(self) -> list[str]:
+        out = []
+        if self.skipped:
+            out.append(f"{self.skipped} line(s) left out: not a JSON object")
+        if self.repeated:
+            out.append(f"{self.repeated} record(s) repeat the key of another; kept with ~2, ~3... after the key")
+        return out
 
 
 class JsonlSource(RecordSource):
@@ -188,24 +208,42 @@ class JsonlSource(RecordSource):
         return [(f.relative_to(base).as_posix(), f) for f in files]
 
     def records(self):
-        files = self._files()
-        many = len(files) > 1
-        for rel, path in files:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                for n, line in enumerate(fh, 1):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except json.JSONDecodeError:
-                        self.skipped += 1
-                        continue
-                    if not isinstance(rec, dict):
-                        self.skipped += 1
-                        continue
-                    # ids are only unique within a file, so with several files the key starts with it
-                    yield (f"{rel}:" if many else ""), f"L{n}", rec
+        # with a glob, keys start with the file: ids are unique within a file, and the keys of one file must
+        # not change the day a second file arrives
+        prefixed = bool(MAGIC.search(self.pattern))
+        for rel, path in self._files():
+            prefix = f"{rel}:" if prefixed else ""
+            for fallback, rec in self._read(path):
+                if isinstance(rec, dict):
+                    yield prefix, fallback, rec
+                else:
+                    self.skipped += 1
+
+    @staticmethod
+    def _read(path):
+        """(fallback key, record) from JSON Lines, or from a file that is one JSON array (Slack's export)."""
+        with open(path, encoding="utf-8-sig", errors="replace") as fh:
+            head = fh.read(1)
+            while head.isspace():
+                head = fh.read(1)
+            fh.seek(0)
+            if head == "[":
+                try:
+                    items = json.load(fh)
+                except json.JSONDecodeError:
+                    items = None
+                if isinstance(items, list):
+                    yield from ((f"r{n}", rec) for n, rec in enumerate(items, 1))
+                    return
+                fh.seek(0)
+            for n, line in enumerate(fh, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    yield f"L{n}", json.loads(line)
+                except json.JSONDecodeError:
+                    yield f"L{n}", None
 
 
 class SqliteSource(RecordSource):
