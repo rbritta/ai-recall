@@ -81,13 +81,13 @@ def test_hybrid_keeps_what_each_side_finds(recall):
     assert both, "a hit found by both lists carries both ranks"
 
 
-def test_per_doc_limits_hits_from_one_document(tmp_path):
+def test_per_doc_puts_the_rest_of_one_document_after_the_others(tmp_path):
     files = {"long.md": "\n\n".join(f"## Part {i}\n\nalpha beta gamma {i}" for i in range(8)), "other.md": "# Other\n\nalpha once\n"}
     r = make_recall(tmp_path, [{"name": "n", "kind": "folder", "path": "data"}], embedder=False, files=files, search={"per_doc": 2})
     r.sync()
-    hits, _ = r.search("alpha", k=10, mode="keyword")
-    assert [h.key for h in hits].count("long.md") == 2
-    assert "other.md" in [h.key for h in hits]
+    keys = [h.key for h in r.search("alpha", k=10, mode="keyword")[0]]
+    assert keys[:3].count("long.md") == 2 and "other.md" in keys[:3]
+    assert keys.count("long.md") == 8, "its other passages come after, not never"
 
 
 def test_filters_by_source_and_time(tmp_path):
@@ -116,10 +116,12 @@ def test_semantic_mode_without_an_embedder_says_so(tmp_path):
 
 
 def test_changing_the_embedder_remakes_every_vector(recall):
+    passages = recall.store.db.execute("SELECT COUNT(DISTINCT hash) FROM chunks").fetchone()[0]
     recall.embedder = FakeEmbedder({"model": "concepts-v2"})
     rep = recall.sync()
-    assert rep.embedded == rep.embedded and rep.embedded >= 4
-    assert recall.store.count_missing_vectors() == 0
+    assert rep.embedded == passages
+    assert recall.store.count_missing_vectors(recall.embedder.id) == 0
+    assert recall.store.vector_embedders() == [recall.embedder.id], "the old set goes once the new one is complete"
 
 
 def test_refs_round_trip():

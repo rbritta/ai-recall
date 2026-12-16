@@ -6,6 +6,8 @@
     model = "bge-m3"
     api_key_env = "OPENAI_API_KEY"                     # optional: the variable that holds the key
     batch = 32
+    timeout = 120                                      # seconds for a batch while indexing
+    query_timeout = 15                                 # seconds for a query: a search does not wait longer
 
     [embedder]
     kind = "sentence-transformers"                     # pip install ai-recall[local]
@@ -30,19 +32,26 @@ instead and saves the answer, the way a test records a cassette once and replays
 from __future__ import annotations
 
 import hashlib
-import json
 import os
-import urllib.error
-import urllib.request
+import re
 from pathlib import Path
 
 import numpy as np
 
 from .config import ConfigError
+from .net import HttpError, fetch_json
+
+UNSET_VAR = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
+REFUSED = (400, 413, 422)  # the endpoint refused what it was given (a text too long): retrying it is no use
 
 
 class EmbedderError(Exception):
-    """The embedder could not be reached or answered something unexpected."""
+    """The embedder could not be reached or answered something unexpected. `per_input`: it refused this
+    input (a text too long, say), so other inputs may well work."""
+
+    def __init__(self, message: str, per_input: bool = False):
+        super().__init__(message)
+        self.per_input = per_input
 
 
 class Embedder:
@@ -61,11 +70,20 @@ class Embedder:
         return f"{self.kind}:{self.config.get('model', '')}:{self.query_prefix}:{self.passage_prefix}"
 
     def embed(self, texts: list[str], query: bool = False) -> np.ndarray:
+        """Unit vectors for `texts`. Whatever goes wrong inside is an EmbedderError."""
         prefix = self.query_prefix if query else self.passage_prefix
+        self.for_query = query
         out = []
         for at in range(0, len(texts), self.batch):
             part = [prefix + t for t in texts[at : at + self.batch]]
-            out.append(np.asarray(self._embed(part), dtype=np.float32))
+            try:
+                out.append(np.asarray(self._embed(part), dtype=np.float32))
+            except EmbedderError:
+                raise
+            except Exception as e:
+                raise EmbedderError(f"{type(e).__name__}: {e}") from e
+            if out[-1].ndim != 2 or out[-1].shape[0] != len(part) or out[-1].shape[1] != out[0].shape[1]:
+                raise EmbedderError(f"asked for {len(part)} vectors, got an array of shape {out[-1].shape}")
         if not out:
             return np.zeros((0, 0), dtype=np.float32)
         m = np.vstack(out)
@@ -95,7 +113,13 @@ class OpenAIEmbedder(Embedder):
         if not config.get("url") or not config.get("model"):
             raise ConfigError('embedder: kind = "openai" needs `url` and `model`')
         self.url = os.path.expandvars(config["url"])
+        unset = UNSET_VAR.search(self.url)
+        if unset:
+            raise ConfigError(f"embedder: `url` uses {unset.group(0)}, which is not set")
+        if not self.url.startswith(("http://", "https://")):
+            raise ConfigError(f"embedder: `url` must start with http:// or https://, not {self.url!r}")
         self.timeout = float(config.get("timeout", 120))
+        self.query_timeout = float(config.get("query_timeout", 15))
         self.headers = {"Content-Type": "application/json"}
         key_env = config.get("api_key_env")
         if key_env:
@@ -105,20 +129,21 @@ class OpenAIEmbedder(Embedder):
             self.headers["Authorization"] = f"Bearer {key}"
 
     def _embed(self, texts):
-        body = json.dumps({"model": self.config["model"], "input": texts}).encode("utf-8")
-        req = urllib.request.Request(self.url, data=body, headers=self.headers)
+        timeout = self.query_timeout if getattr(self, "for_query", False) else self.timeout
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                data = json.loads(r.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise EmbedderError(f"{self.url}: {e}") from e
-        if "data" in data:
-            rows = sorted(data["data"], key=lambda d: d.get("index", 0))
-            vecs = [d["embedding"] for d in rows]
-        elif "embeddings" in data:
-            vecs = data["embeddings"]
-        else:
-            raise EmbedderError(f"{self.url}: no `data` or `embeddings` in the answer")
+            data = fetch_json(self.url, {"model": self.config["model"], "input": texts}, self.headers, timeout)
+        except HttpError as e:
+            raise EmbedderError(f"{self.url}: {e}", per_input=e.status in REFUSED) from e
+        try:
+            if "data" in data:
+                rows = sorted(data["data"], key=lambda d: d.get("index", 0))
+                vecs = [d["embedding"] for d in rows]
+            elif "embeddings" in data:
+                vecs = data["embeddings"]
+            else:
+                raise KeyError("data")
+        except (KeyError, TypeError, AttributeError) as e:
+            raise EmbedderError(f"{self.url}: no `data` or `embeddings` in the answer") from e
         if len(vecs) != len(texts):
             raise EmbedderError(f"{self.url}: asked for {len(texts)} vectors, got {len(vecs)}")
         return vecs

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from ai_recall import ConfigError, parse_config
+from ai_recall import ConfigError, load_config, parse_config
 from ai_recall.sources import parse_time
 from ai_recall.sources.records import render
 
@@ -199,7 +199,7 @@ def test_a_source_can_be_searched_by_words_only(tmp_path):
     )
     rep = r.sync()
     assert rep.missing_vectors == 0 and rep.embedded > 0
-    assert r.store.count_missing_vectors() > 0, "the log passages have none, and nothing waits for them"
+    assert r.store.count_missing_vectors(r.embedder.id) > 0, "the log passages have none, and nothing waits for them"
     assert {h.source for h in r.search("keys", mode="semantic")[0]} == {"docs"}
     assert "logs" in {h.source for h in r.search("rotate keys", mode="keyword")[0]}
     # vectors made before the source became words-only stay out of the search by meaning
@@ -251,7 +251,8 @@ def test_http_live_source(tmp_path, stub):
         files={},
     )
     hits, warnings = r.search("storm", since="2026-11-01")
-    assert [h.ref for h in hits] == ["wiki:w1"] and not warnings
+    assert [h.ref for h in hits] == ["wiki:w1"]
+    assert warnings == ["wiki: 1 result(s) left out, not a document with a finite score"], "the one without a key"
     path, body, headers = s.requests[0]
     assert body["query"] == "storm" and body["since"] > 0 and headers["Authorization"] == "Bearer t"
     assert r.open("wiki:w1")["text"] == "the whole wiki page"
@@ -264,8 +265,34 @@ def test_config_errors_are_clear(tmp_path):
         parse_config({"sources": [{"name": "a", "kind": "folder", "path": "."}] * 2}, tmp_path)
     with pytest.raises(ConfigError, match="kind"):
         parse_config({"sources": [{"name": "a", "kind": "ftp"}]}, tmp_path)
-    with pytest.raises(ConfigError, match="unknown top-level"):
+    with pytest.raises(ConfigError, match="unknown key 'indx'; did you mean 'index'"):
         parse_config({"indx": "x"}, tmp_path)
+    with pytest.raises(ConfigError, match="unknown key 'exlude'; did you mean 'exclude'"):
+        parse_config({"sources": [{"name": "a", "kind": "folder", "path": ".", "exlude": ["x"]}]}, tmp_path)
+    with pytest.raises(ConfigError, match="needs `query`"):
+        parse_config({"sources": [{"name": "a", "kind": "sqlite", "path": "x.db"}]}, tmp_path)
+    with pytest.raises(ConfigError, match="window: unknown key 'max_record'"):
+        parse_config({"sources": [{"name": "a", "kind": "jsonl", "path": "x", "window": {"max_record": 3}}]}, tmp_path)
+    with pytest.raises(ConfigError, match=r"\[search\] alpha: .* not 6"):
+        parse_config({"search": {"alpha": 6}}, tmp_path)
+    with pytest.raises(ConfigError, match=r"\[search\] per_doc"):
+        parse_config({"search": {"per_doc": 1.5}}, tmp_path)
+    with pytest.raises(ConfigError, match="fusion"):
+        parse_config({"search": {"fusion": "rfr"}}, tmp_path)
+    with pytest.raises(ConfigError, match="did you mean 'query_timeout'"):
+        parse_config({"embedder": {"kind": "openai", "url": "http://x", "model": "m", "query_timout": 5}}, tmp_path)
+    parse_config({"sources": [{"name": "p", "kind": "python", "module": "p.py", "anything": 1}]}, tmp_path)  # a plugin's own keys
+
+
+def test_a_config_saved_with_a_bom_or_a_windows_path_says_what_to_do(tmp_path):
+    (tmp_path / "recall.toml").write_bytes("\ufeffindex = 'x.db'\n".encode("utf-8"))
+    assert load_config(tmp_path / "recall.toml").index.name == "x.db"
+    (tmp_path / "recall.toml").write_text('index = "C:\\Users\\me\\x.db"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="single quotes"):
+        load_config(tmp_path / "recall.toml")
+    (tmp_path / "recall.toml").write_text('index = "C:\\notes\\x.db"\n', encoding="utf-8")  # \n is a valid escape
+    with pytest.raises(ConfigError, match="single quotes"):
+        load_config(tmp_path / "recall.toml")
 
 
 def test_time_and_render_helpers():

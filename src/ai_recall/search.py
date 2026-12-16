@@ -7,7 +7,8 @@
   scores are standardized (z-scores) and weighted, alpha for meaning (and live sources), 1 - alpha for
   words. Min-max (convex) and rank fusion (RRF) are there too; the evals in the README compare them.
 
-At most `per_doc` chunks of one document come back, so one long file does not fill the page.
+At most `per_doc` chunks of one document come first; its other chunks come after everything else, so one
+long file does not fill the page and nothing found is thrown away.
 """
 
 from __future__ import annotations
@@ -19,7 +20,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .embedders import from_blob
 from .times import iso
 
 WORD = re.compile(r"\w+", re.UNICODE)
@@ -155,6 +155,7 @@ class Hit:
             "uri": self.uri,
             "score": round(self.score, 6),
             "ranks": self.ranks,
+            "scores": self.scores,
             "snippet": self.snippet,
         }
         if with_text:
@@ -163,37 +164,46 @@ class Hit:
 
 
 class VectorIndex:
-    """Every chunk vector in memory (float16), reloaded when the index's generation changes."""
+    """One embedder's vectors in memory, reloaded when what search by meaning reads changes.
+
+    float32 (the default) costs 4 KB a passage at 1,024 dimensions and the dot product runs at BLAS
+    speed; float16 halves the memory, and each search converts the vectors in blocks, which is about 20
+    times slower (scripts/bench.py). The index stores float16 either way."""
 
     BLOCK = 16384
 
-    def __init__(self):
-        self.generation = -1
+    def __init__(self, dtype: str = "float32"):
+        if dtype not in ("float32", "float16"):
+            raise ValueError('search: vectors must be "float32" or "float16"')
+        self.dtype = np.float32 if dtype == "float32" else np.float16
+        self.loaded = None  # (embedder, vector generation)
         self.ids = np.zeros(0, dtype=np.int64)
         self.sources = np.zeros(0, dtype=object)
         self.times = np.zeros(0, dtype=np.float64)
         self.matrix = None
 
-    def ensure(self, store) -> None:
-        g = store.generation()
-        if g == self.generation:
+    def ensure(self, store, embedder: str) -> None:
+        want = (embedder, store.vector_generation())
+        if want == self.loaded:
             return
-        ids, sources, times, vecs, dim = [], [], [], [], None
-        for cid, source, t, blob in store.vector_rows():
-            v = from_blob(blob)
-            if dim is None:
-                dim = v.shape[0]
-            if v.shape[0] != dim:
+        ids, sources, times, blobs, size = [], [], [], [], None
+        for cid, source, t, blob in store.vector_rows(embedder):
+            if size is None:
+                size = len(blob)
+            if len(blob) != size:
                 continue
             ids.append(cid)
             sources.append(source)
             times.append(math.nan if t is None else t)
-            vecs.append(v)
+            blobs.append(blob)
         self.ids = np.asarray(ids, dtype=np.int64)
         self.sources = np.asarray(sources, dtype=object)
         self.times = np.asarray(times, dtype=np.float64)
-        self.matrix = np.vstack(vecs) if vecs else None
-        self.generation = g
+        self.matrix = None
+        if blobs:
+            m = np.frombuffer(b"".join(blobs), dtype=np.float16).reshape(len(blobs), -1)
+            self.matrix = m.astype(self.dtype) if self.dtype != np.float16 else m
+        self.loaded = want
 
     def search(self, qvec: np.ndarray, limit: int, sources=None, since=None, until=None) -> list[tuple[int, float]]:
         if self.matrix is None or qvec.shape[0] != self.matrix.shape[1]:
@@ -207,30 +217,48 @@ class VectorIndex:
                 mask &= self.times >= since
             if until is not None:
                 mask &= self.times < until
-        if not mask.any():
+        rows = np.flatnonzero(mask)
+        if not len(rows):
             return []
         q = qvec.astype(np.float32)
-        scores = np.empty(n, dtype=np.float32)
-        for at in range(0, n, self.BLOCK):
-            scores[at : at + self.BLOCK] = self.matrix[at : at + self.BLOCK].astype(np.float32) @ q
-        scores[~mask] = -np.inf
-        limit = min(limit, int(mask.sum()))
+        # a filter that keeps few rows computes only those
+        subset = len(rows) < n // 2
+        matrix = self.matrix[rows] if subset else self.matrix
+        if matrix.dtype == np.float32:
+            scores = matrix @ q
+        else:
+            scores = np.empty(matrix.shape[0], dtype=np.float32)
+            for at in range(0, matrix.shape[0], self.BLOCK):
+                scores[at : at + self.BLOCK] = matrix[at : at + self.BLOCK].astype(np.float32) @ q
+        if not subset:
+            scores[~mask] = -np.inf
+            rows = np.arange(n)
+        limit = min(limit, len(scores) if subset else int(mask.sum()))
         top = np.argpartition(-scores, limit - 1)[:limit]
         top = top[np.argsort(-scores[top])]
-        return [(int(self.ids[i]), float(scores[i])) for i in top]
+        return [(int(self.ids[rows[i]]), float(scores[i])) for i in top]
 
 
-def fuse(lists: dict[str, list], method: str = "zscore", weights: dict[str, float] | None = None) -> tuple[dict, dict]:
+FUSIONS = ("zscore", "convex", "rrf")
+
+
+def fuse(
+    lists: dict[str, list], method: str = "zscore", weights: dict[str, float] | None = None, rrf_k: float = RRF_K
+) -> tuple[dict, dict]:
     """Fuse ranked lists of (item, score), best first: item -> fused score, and item -> {list: rank}.
+    Each list's normalized scores are summed with the list's weight (1 when it has none).
 
-    zscore (the default): each list's scores become standard scores over what it returned, then are
-    summed with the list's weight; an item a list did not return gets that list's lowest. A list with one
-    item far above the rest (an exact code) gives it a large weight, and a flat list (loose matches,
-    vectors of a query that means little) gives its best items little.
+    zscore (the default): each list's scores become standard scores over what it returned; an item a list
+    did not return gets that list's lowest. A list that found one item, or tied items, has no spread to
+    standardize by: what it found gets +1 and what it did not -1, as with a list of two. The z-score sees
+    the shape of a list, not its level: a list with a clear winner weighs that winner more than a list
+    of near ties does, but a uniformly weak list looks like a uniformly strong one.
     convex: min-max normalization instead; it stretches every list to 0..1, flat or not.
-    rrf: Reciprocal Rank Fusion, 1 / (60 + rank) summed; it ignores scores, so an item that is mediocre
-    in two lists beats one that is the best in a single list.
+    rrf: Reciprocal Rank Fusion, 1 / (rrf_k + rank); it ignores scores, so an item that is mediocre in
+    two lists can beat the best of a single list.
     """
+    if method not in FUSIONS:
+        raise ValueError(f"fusion must be one of {', '.join(FUSIONS)}, not {method!r}")
     weights = weights or {}
     norm: dict[str, dict] = {}
     floor: dict[str, float] = {}
@@ -240,7 +268,7 @@ def fuse(lists: dict[str, list], method: str = "zscore", weights: dict[str, floa
             continue
         vals = np.asarray([s for _, s in items], dtype=np.float64)
         if method == "rrf":
-            got = [1.0 / (RRF_K + r) for r in range(1, len(items) + 1)]
+            got = [1.0 / (rrf_k + r) for r in range(1, len(items) + 1)]
             low = 0.0
         elif method == "convex":
             lo, hi = vals.min(), vals.max()
@@ -248,17 +276,16 @@ def fuse(lists: dict[str, list], method: str = "zscore", weights: dict[str, floa
             low = 0.0
         else:
             sd = vals.std()
-            got = list((vals - vals.mean()) / sd) if sd > 0 else [0.0] * len(items)
-            low = min(got)
+            if sd > 1e-12 * max(1.0, abs(vals.mean())):
+                got = list((vals - vals.mean()) / sd)
+                low = min(got)
+            else:
+                got, low = [1.0] * len(items), -1.0
         norm[name] = {item: g for (item, _), g in zip(items, got)}
         floor[name] = low
         for rank, (item, _) in enumerate(items, 1):
             ranks.setdefault(item, {})[name] = rank
     scores = {}
     for item in ranks:
-        total = 0.0
-        for name, by_item in norm.items():
-            w = 1.0 if method == "rrf" else weights.get(name, 1.0)
-            total += w * by_item.get(item, floor[name])
-        scores[item] = total
+        scores[item] = sum(weights.get(name, 1.0) * by_item.get(item, floor[name]) for name, by_item in norm.items())
     return scores, ranks

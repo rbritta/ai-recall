@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 import time
 from datetime import datetime
@@ -20,8 +21,10 @@ from pathlib import Path
 
 from . import __version__
 from .config import STARTER, ConfigError, load_config
+from .embedders import EmbedderError
 from .engine import NotFound, Recall
-from .search import breadcrumb
+from .search import FUSIONS, MODES, breadcrumb
+from .store import Busy, IndexTooNew
 
 
 def _local(when: str, fmt: str) -> str:
@@ -113,54 +116,92 @@ def cmd_sources(args) -> int:
     r = _recall(args)
     try:
         rows = r.list_sources()
-        missing = r.store.count_missing_vectors(r.words_only) if r.embedder.enabled else None
-        embedder = r.embedder.id if r.embedder.enabled else "none (search by words only)"
+        on = r.embedder.enabled
+        missing = r.store.count_missing_vectors(r.embedder.id, r.words_only) if on else None
+        refused = r.store.count_refused(r.embedder.id) if on else None
+        embedder = r.embedder.id if on else "none (search by words only)"
     finally:
         r.close()
     if args.json:
-        print(json.dumps({"sources": rows, "embedder": embedder, "missing_vectors": missing}, ensure_ascii=False, indent=2))
+        out = {"sources": rows, "embedder": embedder, "missing_vectors": missing, "refused_vectors": refused}
+        print(json.dumps(out, ensure_ascii=False, indent=2))
         return 0
     for s in rows:
         when = f", last changed {_local(s['last_indexed'], '%Y-%m-%d %H:%M')}" if s["last_indexed"] else ""
         size = f"{'live, searched at query time':>27}" if s["live"] else f"{s['docs']:>7} docs {s['chunks']:>8} passages"
         print(f"{s['name']:<16} {s['kind']:<8} {size}{when}  {s['where']}")
-    print(f"embedder: {embedder}" + (f"; {missing} passages without a vector (run sync)" if missing else ""))
+    notes = [
+        f"{missing} passages without a vector (run sync)" if missing else "",
+        f"{refused} the embedder refused (searched by words only)" if refused else "",
+    ]
+    print(f"embedder: {embedder}" + "".join(f"; {n}" for n in notes if n))
     return 0
 
 
 def cmd_serve(args) -> int:
     from .mcp import Server
 
-    config = load_config(args.config)  # fail now, with the reason on stderr, not on the first call
-    Server(lambda: Recall(config)).serve()
+    recall = _recall(args)  # fail now, with the reason on stderr, not after the handshake on every call
+    try:
+        Server(lambda: recall).serve()
+    finally:
+        recall.close()
     return 0
 
 
 def cmd_eval(args) -> int:
-    from .evaluate import check_gates, load_questions, report_markdown, run_eval, variants
+    from .evaluate import check_gates, load_questions, missing_targets, parse_gate, report_markdown, run_eval, variants
 
     questions = load_questions(args.questions)
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    modes = _choices(args.modes, MODES, "--modes")
+    fusions = _choices(args.fusion, FUSIONS, "--fusion") if args.fusion else None
+    try:
+        alphas = [float(a) for a in args.alpha.split(",")] if args.alpha else None
+    except ValueError:
+        raise ValueError(f"--alpha: numbers from 0 to 1, comma separated, e.g. 0.3,0.6; not {args.alpha!r}") from None
+    if alphas and not all(0 <= a <= 1 for a in alphas):
+        raise ValueError(f"--alpha: numbers from 0 to 1, not {args.alpha!r}")
+    for g in args.gate or []:
+        parse_gate(g)  # a malformed gate fails before the eval runs, not after it
     r = _recall(args)
     try:
         if not r.embedder.enabled:
-            dropped = [m for m in modes if m in ("semantic",)]
+            dropped = [m for m in modes if m == "semantic"]
             modes = [m for m in modes if m not in dropped]
             if dropped:
-                print("no embedder: measuring by words only", file=sys.stderr)
-        fusions = [f.strip() for f in args.fusion.split(",")] if args.fusion else None
-        alphas = [float(a) for a in args.alpha.split(",")] if args.alpha else None
+                print("no embedder: semantic is not measured", file=sys.stderr)
+            if not modes:
+                raise ValueError("nothing left to measure: semantic needs an embedder; add keyword or hybrid to --modes")
+        missing = missing_targets(r, questions)
         results = run_eval(r, questions, modes=variants(modes, fusions, alphas), k=args.k)
     finally:
         r.close()
     if args.json:
-        print(json.dumps({m: {"metrics": res.metrics(k=args.k), "questions": res.per_question} for m, res in results.items()}, indent=2))
+        out = {m: {"metrics": res.metrics(k=args.k), "questions": res.per_question} for m, res in results.items()}
+        print(json.dumps({"modes": out, "missing_targets": missing}, ensure_ascii=False, indent=2))
     else:
-        print(report_markdown(results, questions, k=args.k))
+        print(report_markdown(results, questions, k=args.k, missing=missing))
+    for line in missing:
+        print(f"not in the index: {line}", file=sys.stderr)
     failures = check_gates(results, args.gate or [], k=args.k)
     for f in failures:
         print(f"gate failed: {f}", file=sys.stderr)
     return 1 if failures else 0
+
+
+def _choices(value: str, known, flag: str) -> list[str]:
+    got = [v.strip() for v in value.split(",") if v.strip()]
+    wrong = [v for v in got if v not in known]
+    if wrong or not got:
+        raise ValueError(f"{flag}: one or more of {', '.join(known)}, comma separated; not {value!r}")
+    return got
+
+
+def _not_negative(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("0 or more")
+    return n
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -198,7 +239,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("open", parents=[common], help="read the text behind a ref")
     s.add_argument("ref")
-    s.add_argument("--context", type=int, default=1)
+    s.add_argument("--context", type=_not_negative, default=1, help="passages around the one named (default 1)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_open)
 
@@ -230,7 +271,16 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (ConfigError, ValueError, NotFound) as e:
+    except (ConfigError, ValueError, NotFound, Busy, IndexTooNew) as e:
+        print(f"ai-recall: {e}", file=sys.stderr)
+        return 2
+    except EmbedderError as e:
+        print(f"ai-recall: the embedder failed: {e}", file=sys.stderr)
+        return 2
+    except sqlite3.DatabaseError as e:
+        print(f"ai-recall: the index cannot be read ({e}); delete it and run sync to build it again", file=sys.stderr)
+        return 2
+    except OSError as e:
         print(f"ai-recall: {e}", file=sys.stderr)
         return 2
 

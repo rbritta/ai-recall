@@ -1,27 +1,46 @@
 """Recall: the configuration, the index, the embedder and the sources, behind four calls.
 
 from ai_recall import Recall
+
 r = Recall.from_config("recall.toml")
-r.sync()                                   # bring the index up to date
-for hit in r.search("how do we rotate the keys"):
+r.sync()                                            # bring the index up to date
+hits, warnings = r.search("how do we rotate the keys")
+for hit in hits:
     print(hit.ref, hit.snippet)
-print(r.open(hit.ref)["text"])
+print(r.open(hits[0].ref)["text"])                  # the passage, with one around it
+r.close()
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import sqlite3
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-
-import json
 
 from .chunking import CHUNKER_VERSION, MAX_CHARS, chunk_text
 from .config import Config, ConfigError, load_config
 from .embedders import EmbedderError, make_embedder, to_blob
-from .search import MODES, Hit, VectorIndex, breadcrumb, common_terms, fts_query, fuse, iso, make_ref, parse_ref, query_terms, snippet
+from .search import (
+    COMMON_SHARE,
+    MODES,
+    RRF_K,
+    Hit,
+    VectorIndex,
+    breadcrumb,
+    common_terms,
+    fts_query,
+    fuse,
+    iso,
+    make_ref,
+    parse_ref,
+    query_terms,
+    snippet,
+)
 from .sources import Document, fingerprint, make_source
 from .store import Busy, Store
 from .times import parse_when
@@ -78,13 +97,15 @@ class Recall:
         # sources searched by words only (logs, say): their passages are never embedded
         self.words_only = [s["name"] for s in config.sources if s.get("embed") is False]
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
-        self.per_doc = int(config.search.get("per_doc", 2))
-        self.common_share = float(config.search.get("common_share", 0.15))
-        self.fusion = config.search.get("fusion", "zscore")
-        if self.fusion not in ("zscore", "convex", "rrf"):
-            raise ConfigError('search: fusion must be "zscore", "convex" or "rrf"')
-        self.alpha = float(config.search.get("alpha", 0.6))  # measured: README, "What the evals show"
-        self.vectors = VectorIndex()
+        search = config.search
+        self.per_doc = int(search.get("per_doc", 2))
+        self.common_share = float(search.get("common_share", COMMON_SHARE))
+        self.fusion = search.get("fusion", "zscore")
+        self.alpha = float(search.get("alpha", 0.6))  # README, "What the evals show": how it was chosen
+        self.rrf_k = float(search.get("rrf_k", RRF_K))
+        self.pool = int(search.get("pool", 50))
+        self.vectors = VectorIndex(config.search.get("vectors", "float32"))
+        self._meaning_down_until = 0.0  # after the embedder fails at query time, searches skip it a while
 
     @classmethod
     def from_config(cls, path=None, **kw) -> "Recall":
@@ -92,6 +113,12 @@ class Recall:
 
     def close(self):
         self.store.close()
+
+    def __enter__(self) -> "Recall":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     # sync -----------------------------------------------------------------------------------------
 
@@ -114,12 +141,11 @@ class Recall:
     def _sync(self, only, prune, embed, rep) -> None:
         store = self.store
         if self.embedder.enabled and store.get_meta("embedder") != self.embedder.id:
-            if store.get_meta("embedder") is not None:
-                self.log(f"embedder changed to {self.embedder.id}: every vector will be made again")
-            store.clear_vectors()
+            if store.vector_embedders() and self.embedder.id not in store.vector_embedders():
+                self.log(f"embedder changed to {self.embedder.id}: every passage is embedded again; the old vectors stay until then")
             store.set_meta("embedder", self.embedder.id)
-            store.bump()
             store.commit()
+        changed_before = rep.added + rep.changed + rep.removed
         for name, src in self.sources.items():
             if only and name not in only:
                 continue
@@ -136,9 +162,22 @@ class Recall:
                 rep.removed += store.delete_source(name)
                 store.bump()
                 store.commit()
+        if rep.added + rep.changed + rep.removed > changed_before:
+            store.drop_orphan_vectors()
+            store.commit()
         if embed and self.embedder.enabled:
             self._embed_missing(rep)
-        rep.missing_vectors = store.count_missing_vectors(self.words_only) if self.embedder.enabled else 0
+        if self.embedder.enabled:
+            eid = self.embedder.id
+            rep.missing_vectors = store.count_missing_vectors(eid, self.words_only)
+            refused = store.count_refused(eid)
+            if refused:
+                rep.notes.append(f"{refused} passage(s) refused by the embedder: they are searched by words only")
+            # the new model's set is complete: the old model's vectors are dead weight now
+            if not rep.missing_vectors and any(e != eid for e in store.vector_embedders()):
+                store.drop_vectors_except(eid)
+                store.bump()
+                store.commit()
 
     def shape(self, name) -> str:
         """What, besides the documents themselves, decides what a source's passages are: its settings, the
@@ -188,38 +227,55 @@ class Recall:
             rep.notes.append(f"{name}: no documents (check its path and patterns)")
         store.set_meta(f"shape:{name}", shape)
         if changes:
-            store.bump()
+            store.bump(vectors=name not in self.words_only)
         store.commit()
 
     def _embed_missing(self, rep):
-        store = self.store
-        total = store.count_missing_vectors(self.words_only)
+        store, eid = self.store, self.embedder.id
+        total = store.count_missing_vectors(eid, self.words_only)
         done = 0
         while True:
-            rows = store.missing_vectors(limit=max(self.embedder.batch * 4, 64), skip=self.words_only)
+            rows = store.missing_vectors(eid, limit=max(self.embedder.batch * 4, 64), skip=self.words_only)
             if not rows:
                 break
-            texts = [embed_text(r["title"], r["heading"], r["text"]) for r in rows]
             try:
-                vecs = self.embedder.embed(texts)
-            except EmbedderError as e:
+                made, refused = self._embed_rows(rows)
+            except EmbedderError as e:  # down, slow, or answering nonsense: every batch would fail the same way
                 rep.errors.append(f"embedder: {e}")
                 break
-            store.put_vectors([(r["hash"], to_blob(v)) for r, v in zip(rows, vecs)])
+            store.put_vectors(eid, [(r["hash"], to_blob(v)) for r, v in made])
+            store.put_refused(eid, refused)
             store.bump()
             store.commit()
             done += len(rows)
-            rep.embedded += len(rows)
+            rep.embedded += len(made)
             if total > 500:
                 self.log(f"embedded {done}/{max(total, done)}")  # another writer can add texts meanwhile
 
+    def _embed_rows(self, rows) -> tuple[list, list]:
+        """(row, vector) for what the embedder took, (hash, error) for what it refused. A batch it refuses
+        (one text too long for it, say) is halved until the refused texts are alone, so the rest go on."""
+        try:
+            vecs = self.embedder.embed([embed_text(r["title"], r["heading"], r["text"]) for r in rows])
+            return list(zip(rows, vecs)), []
+        except EmbedderError as e:
+            if not e.per_input:
+                raise
+            if len(rows) == 1:
+                return [], [(rows[0]["hash"], str(e))]
+        half = len(rows) // 2
+        a, b = self._embed_rows(rows[:half]), self._embed_rows(rows[half:])
+        return a[0] + b[0], a[1] + b[1]
+
     # search ---------------------------------------------------------------------------------------
 
-    def search(self, query: str, k: int = 8, mode: str = "hybrid", sources=None, since=None, until=None, per_doc=None, pool: int = 50):
-        """The best `k` hits. Returns (hits, warnings): a live source or embedder that fails is a warning."""
+    def search(self, query: str, k: int = 8, mode: str = "hybrid", sources=None, since=None, until=None, per_doc=None, pool=None):
+        """The best `k` hits. Returns (hits, warnings): a list that could not be had (the embedder down, a
+        live source failing) is a warning, and the search goes on with the others. Warnings go to the model:
+        they say what happened, and the details (addresses, paths) go to the log."""
         if mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
-        query = (query or "").strip()
+        query = (query or "").replace("\0", " ").strip()
         if not query:
             return [], []
         if sources:
@@ -231,6 +287,7 @@ class Recall:
         indexed = [n for n in wanted if not self.sources[n].live]
         live = [n for n in wanted if self.sources[n].live]
         per_doc = self.per_doc if per_doc is None else per_doc
+        pool = self.pool if pool is None else pool
         lists: dict[str, list] = {}
         warnings: list[str] = []
         live_docs: dict = {}
@@ -239,33 +296,19 @@ class Recall:
             counts, total = self.store.term_counts(terms)
             match = fts_query(query, common_terms(terms, counts, total, self.common_share))
             if match:
-                lists["keyword"] = [(("c", cid), -bm25) for cid, bm25 in self.store.keyword(match, pool, indexed, t_since, t_until)]
+                try:
+                    lists["keyword"] = [(("c", cid), -bm25) for cid, bm25 in self.store.keyword(match, pool, indexed, t_since, t_until)]
+                except sqlite3.OperationalError as e:
+                    warnings.append("search by words failed on this query")
+                    self.log(f"keyword search: {e} (MATCH {match!r})")
         # a words-only source is left out even when its passages have vectors (from before it was words-only)
         by_meaning = [n for n in indexed if n not in self.words_only]
         if by_meaning and mode in ("semantic", "hybrid"):
-            if not self.embedder.enabled:
-                if mode == "semantic":
-                    raise ValueError("search by meaning needs an embedder: set [embedder] in the config")
-            else:
-                try:
-                    q = self.embedder.embed([query], query=True)[0]
-                    self.vectors.ensure(self.store)
-                    lists["semantic"] = [(("c", cid), cos) for cid, cos in self.vectors.search(q, pool, by_meaning, t_since, t_until)]
-                except EmbedderError as e:
-                    if mode == "semantic":
-                        raise
-                    warnings.append(f"by meaning skipped: {e}")
-        if mode == "hybrid":
-            for name in live:
-                # a live source is someone else's service: whatever it does, it never sinks the search
-                try:
-                    items, bad = self._live_items(name, self.sources[name].search(query, pool, t_since, t_until), live_docs)
-                except Exception as e:
-                    warnings.append(f"{name}: the live source failed ({type(e).__name__}); the search went on without it")
-                    self.log(f"{name}: {type(e).__name__}: {e}")
-                    continue
-                if bad:
-                    warnings.append(f"{name}: {bad} result(s) left out, not a document with a finite score")
+            found = self._by_meaning(query, pool, by_meaning, t_since, t_until, mode, warnings)
+            if found is not None:
+                lists["semantic"] = found
+        if mode == "hybrid" and live:
+            for name, items in self._ask_live(live, query, pool, t_since, t_until, warnings, live_docs).items():
                 # a live source whose scores are on the same scale as one of ours (the same embedding model,
                 # say) joins that list, so its scores compete with ours directly instead of being normalized
                 # apart: a weak list of its own would otherwise get a top z-score of its own
@@ -274,20 +317,87 @@ class Recall:
                     lists[join] = sorted(lists[join] + items, key=lambda x: -x[1])
                 else:
                     lists[name] = items
-        scores, ranks = fuse(lists, self.fusion, self.weights([n for n in live if n in lists]))
-        hits, per = [], {}
+        raw: dict = {}
+        for name, items in lists.items():
+            for item, score in items:
+                raw.setdefault(item, {})[name] = round(float(score), 4)
+        weights = self.weights([n for n in live if n in lists], meaning="semantic" in lists)
+        scores, ranks = fuse(lists, self.fusion, weights, rrf_k=self.rrf_k)
+        # at most per_doc passages of one document come first; its others come after everything else, so
+        # one long file does not fill the page and nothing found is thrown away
+        hits, later, per = [], [], {}
         for item in sorted(scores, key=lambda i: -scores[i]):
             hit = self._hit(item, live_docs, query, scores[item], ranks[item])
             if hit is None:
                 continue
+            hit.scores = raw.get(item, {})
             doc_id = (hit.source, hit.key)
-            if per_doc and per.get(doc_id, 0) >= per_doc:
-                continue
             per[doc_id] = per.get(doc_id, 0) + 1
-            hits.append(hit)
+            (later if per_doc and per[doc_id] > per_doc else hits).append(hit)
             if len(hits) >= k:
                 break
-        return hits, warnings
+        return (hits + later)[:k], warnings
+
+    MEANING_DOWN = "search by meaning is unavailable right now (the embedder did not answer); these results are by words only"
+    BREAK_SECONDS = 30
+
+    def _by_meaning(self, query, pool, names, t_since, t_until, mode, warnings) -> list | None:
+        if not self.embedder.enabled:
+            if mode == "semantic":
+                raise ValueError("search by meaning needs an embedder: set [embedder] in the config")
+            return None
+        if time.monotonic() < self._meaning_down_until:
+            # it failed moments ago: another try would make every search wait out its timeout again
+            if mode == "semantic":
+                raise EmbedderError("the embedder failed moments ago")
+            warnings.append(self.MEANING_DOWN)
+            return None
+        eid = self.embedder.id
+        self.vectors.ensure(self.store, eid)
+        if self.vectors.matrix is None and any(e != eid for e in self.store.vector_embedders()):
+            msg = "search by meaning is unavailable: the index was embedded by another model (run ai-recall sync)"
+            if mode == "semantic":
+                raise ValueError(msg)
+            warnings.append(msg + "; these results are by words only")
+            return None
+        try:
+            q = self.embedder.embed([query], query=True)[0]
+        except EmbedderError as e:
+            if not e.per_input:
+                self._meaning_down_until = time.monotonic() + self.BREAK_SECONDS
+            self.log(f"embedder: {e}")
+            if mode == "semantic":
+                raise
+            warnings.append(self.MEANING_DOWN)
+            return None
+        return [(("c", cid), cos) for cid, cos in self.vectors.search(q, pool, names, t_since, t_until)]
+
+    def _ask_live(self, names, query, pool, t_since, t_until, warnings, live_docs) -> dict[str, list]:
+        """Every live source at once, each in a thread, under one deadline: one that hangs costs the search
+        its own timeout, not the sum of all of them."""
+        deadline = max(float(getattr(self.sources[n], "timeout", 0) or self.LIVE_TIMEOUT) for n in names) + 2
+        pool_ = ThreadPoolExecutor(max_workers=len(names), thread_name_prefix="ai-recall-live")
+        futures = {n: pool_.submit(self.sources[n].search, query, pool, t_since, t_until) for n in names}
+        done, _ = wait(list(futures.values()), timeout=deadline)
+        pool_.shutdown(wait=False, cancel_futures=True)
+        out = {}
+        for name, future in futures.items():
+            if future not in done:
+                warnings.append(f"{name}: the live source did not answer in {deadline:g} s; the search went on without it")
+                continue
+            # a live source is someone else's service: whatever it does, it never sinks the search
+            try:
+                items, bad = self._live_items(name, future.result(), live_docs)
+            except Exception as e:
+                warnings.append(f"{name}: the live source failed ({type(e).__name__}); the search went on without it")
+                self.log(f"{name}: {type(e).__name__}: {e}")
+                continue
+            if bad:
+                warnings.append(f"{name}: {bad} result(s) left out, not a document with a finite score")
+            out[name] = items
+        return out
+
+    LIVE_TIMEOUT = 10.0
 
     @staticmethod
     def _live_items(name, found, live_docs) -> tuple[list, int]:
@@ -307,12 +417,14 @@ class Recall:
             items.append((item, score))
         return items, bad
 
-    def weights(self, live) -> dict[str, float]:
+    def weights(self, live, meaning: bool = True) -> dict[str, float]:
         """Each list's weight in the fusion: alpha for meaning, 1 - alpha for words, and a live source's own
-        `weight` when it sets one (a live source that searches by words wants 1 - alpha), alpha otherwise."""
+        `weight` when it sets one (a live source that searches by words wants 1 - alpha). Without it, a live
+        source weighs like meaning, or like words when there is no search by meaning: next to words alone,
+        a live source has no claim to more weight than the index."""
         w = {"keyword": 1 - self.alpha, "semantic": self.alpha}
         for name in live:
-            w[name] = float(self.sources[name].config.get("weight", self.alpha))
+            w[name] = float(self.sources[name].config.get("weight", self.alpha if meaning else 1 - self.alpha))
         return w
 
     def _hit(self, item, live_docs, query, score, ranks) -> Hit | None:
@@ -361,7 +473,8 @@ class Recall:
 
     def open(self, ref: str, context: int = 1, max_chars: int = 12000) -> dict:
         """The text behind a ref: the chunk it names with `context` chunks around it, or the document
-        from the start when the ref has no fragment."""
+        from the start when the ref has no fragment. `truncated` says the text was cut to fit `max_chars`;
+        `next` is the ref to open for what comes after, when there is more."""
         source, key, frag = parse_ref(ref)
         src = self.sources.get(source)
         # what the configuration no longer names is not served, even while its passages wait for `sync --prune`
@@ -382,6 +495,7 @@ class Recall:
                 "uri": doc.uri,
                 "text": text,
                 "truncated": len(doc.text) > max_chars,
+                "next": None,
                 "chunks": [],
             }
         d = self.store.doc(source, key)
@@ -409,6 +523,13 @@ class Recall:
             size += len(c["text"])
         out_chunks = []
         spans = [(c["start_line"], c["end_line"]) for c in chunks]
+
+        def ref_of(c):
+            return make_ref(
+                source, key, c["start_line"], c["end_line"], c["ord"], by_chunk=spans.count((c["start_line"], c["end_line"])) > 1
+            )
+
+        after = lo + len(parts)
         for c in parts:
             loc = (
                 (f"L{c['start_line']}" if c["start_line"] == c["end_line"] else f"L{c['start_line']}-L{c['end_line']}")
@@ -417,9 +538,7 @@ class Recall:
             )
             out_chunks.append(
                 {
-                    "ref": make_ref(
-                        source, key, c["start_line"], c["end_line"], c["ord"], by_chunk=spans.count((c["start_line"], c["end_line"])) > 1
-                    ),
+                    "ref": ref_of(c),
                     "location": loc,
                     "heading": c["heading"],
                     "text": c["text"],
@@ -433,7 +552,8 @@ class Recall:
             "time": iso(d["time"]),
             "uri": d["uri"],
             "text": "\n\n".join(c["text"] for c in out_chunks),
-            "truncated": truncated or hi < len(chunks) - 1,
+            "truncated": truncated,
+            "next": ref_of(chunks[after]) if after < len(chunks) else None,
             "chunks": out_chunks,
         }
 

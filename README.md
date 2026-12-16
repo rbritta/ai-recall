@@ -57,7 +57,7 @@ Keep the index fresh with `ai-recall sync --every 300` in a scheduler, or run `a
 |---|---|---|---|---|
 | words only | 0.68 | 0.75 | 0.82 | 0.73 |
 | meaning only | 0.80 | 0.95 | 0.95 | 0.86 |
-| hybrid, rank fusion (RRF) | 0.75 | 0.86 | 0.91 | 0.81 |
+| hybrid, rank fusion (RRF) | 0.73 | 0.86 | 0.91 | 0.80 |
 | hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.87 |
 | hybrid, z-score fusion (default) | 0.84 | 0.98 | 0.98 | 0.91 |
 

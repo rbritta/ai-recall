@@ -13,6 +13,8 @@ import sys
 import traceback
 
 from . import __version__
+from .config import ConfigError
+from .embedders import EmbedderError
 from .engine import NotFound, Recall
 from .search import breadcrumb
 
@@ -31,7 +33,9 @@ SEARCH_TOOL = {
     "description": (
         "Search the indexed sources by words and by meaning at once. Returns the best passages, each with a "
         "`ref` to cite and to open. Use plain language or exact terms; put a phrase in double quotes to "
-        "keep it together. Narrow with `sources` and a time window when you know them."
+        "keep it together. Narrow with `sources` and a time window when you know them. Each hit carries "
+        "`ranks` (its place in each list that found it) and `scores` (that list's own score: cosine similarity "
+        "for meaning, BM25 for words): a hit found by one list only, with a low score, is a loose match."
     ),
     "inputSchema": {
         "type": "object",
@@ -88,12 +92,60 @@ SOURCES_TOOL = {
 TOOLS = [SEARCH_TOOL, OPEN_TOOL, SOURCES_TOOL]
 
 # Clients such as Claude Code hand the model the structured result, not the text: it carries what the model
-# can use (the ref to cite and to open), never a path or an address on this machine.
-LOCAL_ONLY = ("uri", "where")
+# can use (the ref to cite and to open, a web link), never a path or an address on this machine. Warnings
+# and errors say what happened in general words; the details go to the server's stderr.
+EMBEDDER_DOWN = "search by meaning is unavailable right now (the embedder did not answer); search with mode hybrid or keyword"
 
 
 def for_model(d: dict) -> dict:
-    return {k: v for k, v in d.items() if k not in LOCAL_ONLY}
+    out = {k: v for k, v in d.items() if k != "where"}
+    if not str(out.get("uri") or "").startswith(("http://", "https://")) or _local_address(out["uri"]):
+        out.pop("uri", None)
+    return out
+
+
+def _local_address(uri: str) -> bool:
+    host = uri.split("://", 1)[1].split("/", 1)[0].split("@")[-1].rsplit(":", 1)[0].lower().strip("[]")
+    return (
+        host in ("localhost", "::1")
+        or host.startswith(("127.", "10.", "192.168.", "169.254."))
+        or host.endswith(".local")
+        or (host.startswith("172.") and host.split(".")[1].isdigit() and 16 <= int(host.split(".")[1]) <= 31)
+    )
+
+
+def _int(value, name: str, low: int, high: int, default: int) -> int:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"`{name}` must be an integer")
+    try:
+        n = float(value)
+    except ValueError:
+        raise ValueError(f"`{name}` must be an integer, not {value!r}") from None
+    if n != int(n):
+        raise ValueError(f"`{name}` must be an integer, not {value!r}")
+    return max(low, min(int(n), high))
+
+
+def _text(value, name: str, required: bool = False) -> str | None:
+    if value is None or value == "":
+        if required:
+            raise ValueError(f"`{name}` is required")
+        return None
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"`{name}` must be a string")
+    return str(value)
+
+
+def _names(value) -> list[str] | None:
+    if value is None or value == [] or value == "":
+        return None
+    if isinstance(value, str):
+        return [value]  # a model that means one source sometimes sends it bare
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("`sources` must be a list of source names (see list_sources)")
+    return value
 
 
 def format_hits(hits, warnings) -> str:
@@ -121,8 +173,10 @@ def format_open(doc: dict) -> str:
         parts.append(c["text"])
     if not doc["chunks"]:
         parts.append(doc["text"])
-    if doc.get("truncated"):
-        parts.append("[more follows: open a later ref, or a ref with a #fragment]")
+    if doc.get("next"):
+        parts.append(f"[more follows: open {doc['next']}]")
+    elif doc.get("truncated"):
+        parts.append("[cut here: the passage is longer than one answer]")
     return "\n".join(parts)
 
 
@@ -154,7 +208,11 @@ class Server:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": e.code, "message": str(e)}}
         except Exception as e:  # report, and keep serving
             traceback.print_exc(file=sys.stderr)
-            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": f"internal error: {e}"}}
+            return {
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32603, "message": f"internal error ({type(e).__name__}); the details are in the server's log"},
+            }
         return {"jsonrpc": "2.0", "id": mid, "result": result}
 
     def dispatch(self, method: str, params: dict) -> dict:
@@ -179,26 +237,30 @@ class Server:
         return self.protocol >= "2025-06-18"
 
     def call(self, name: str, args: dict) -> dict:
+        if not isinstance(args, dict):
+            return {"content": [{"type": "text", "text": "the arguments must be an object"}], "isError": True}
         try:
             if name == "search":
-                k = max(1, min(int(args.get("k", 8)), 50))
                 hits, warnings = self.recall.search(
-                    args.get("query", ""),
-                    k=k,
-                    mode=args.get("mode", "hybrid"),
-                    sources=args.get("sources") or None,
-                    since=args.get("since"),
-                    until=args.get("until"),
+                    _text(args.get("query"), "query", required=True),
+                    k=_int(args.get("k"), "k", 1, 50, 8),
+                    mode=_text(args.get("mode"), "mode") or "hybrid",
+                    sources=_names(args.get("sources")),
+                    since=_text(args.get("since"), "since"),
+                    until=_text(args.get("until"), "until"),
                 )
                 result = {"content": [{"type": "text", "text": format_hits(hits, warnings)}]}
                 if self._structured():
                     result["structuredContent"] = {"results": [for_model(h.to_dict(with_text=False)) for h in hits], "warnings": warnings}
                 return result
             if name == "open":
-                doc = self.recall.open(args.get("ref", ""), context=max(0, min(int(args.get("context", 1)), 10)))
+                doc = self.recall.open(_text(args.get("ref"), "ref", required=True), context=_int(args.get("context"), "context", 0, 10, 1))
                 result = {"content": [{"type": "text", "text": format_open(doc)}]}
                 if self._structured():
-                    result["structuredContent"] = for_model(doc)
+                    structured = for_model(doc)
+                    if structured["chunks"]:
+                        del structured["text"]  # the same text is in the chunks: once is enough
+                    result["structuredContent"] = structured
                 return result
             if name == "list_sources":
                 rows = self.recall.list_sources(removed=False)
@@ -214,12 +276,23 @@ class Server:
                 if self._structured():
                     result["structuredContent"] = {"sources": [for_model(r) for r in rows]}
                 return result
-        except (ValueError, NotFound) as e:
+        except (ValueError, NotFound, ConfigError) as e:
             return {"content": [{"type": "text", "text": str(e)}], "isError": True}
+        except EmbedderError as e:
+            print(f"ai-recall: embedder: {e}", file=sys.stderr)
+            return {"content": [{"type": "text", "text": EMBEDDER_DOWN}], "isError": True}
         raise _RpcError(-32602, f"unknown tool: {name}")
 
     def serve(self, stream=None) -> None:
         stream = stream or sys.stdin.buffer
+        # stdout carries the protocol and nothing else: a plugin's print() goes to stderr while serving
+        real, sys.stdout = sys.stdout, sys.stderr
+        try:
+            self._serve(stream)
+        finally:
+            sys.stdout = real
+
+    def _serve(self, stream) -> None:
         for raw in stream:
             raw = raw.strip()
             if not raw:

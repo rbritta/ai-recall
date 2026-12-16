@@ -30,7 +30,10 @@ PORTUGUESE_WORDS = set(["b6a0005c7e90","76daee1631fe","3b8efab1dfd1","9548a53a0c
 ACCENTS = re.compile(
     "[\\u00e0-\\u00e3\\u00e7\\u00e9\\u00ea\\u00ed\\u00f3-\\u00f5\\u00fa\\u00fc\\u00c0-\\u00c3\\u00c7\\u00c9\\u00ca\\u00cd\\u00d3-\\u00d5\\u00da]"
 )
-DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])")
+# a drive letter, a colon, then a slash, a backslash, or two (JSON doubles them: a cassette recorded on Windows)
+DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:\\\\|\\|/)(?=[\w.~$%-])")
+# placeholders docs and messages may show after the drive letter
+EXAMPLE_PATHS = ("notes", "Users/me/", "path/to/")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 EMAIL_OK = re.compile(r"(^|\.)(example\.(com|org|net)|example|test|invalid|users\.noreply\.github\.com)$", re.I)
 BINARY = re.compile(r"\.(png|jpe?g|gif|ico|webp|npz|npy|whl|gz|zip|woff2?)$", re.I)
@@ -51,7 +54,7 @@ def scan_text(where: str, text: str, privates: list[str] = ()) -> list[str]:
         for w in WORD.findall(line):
             if word_hash(w) in PORTUGUESE_WORDS:
                 problems.append(f'{at}: the Portuguese word "{w}"')
-        if DRIVE_PATH.search(line):
+        if any(not re.sub(r"[\\/]+", "/", line[m.end() :]).startswith(EXAMPLE_PATHS) for m in DRIVE_PATH.finditer(line)):
             problems.append(f"{at}: a drive-letter path")
         for m in EMAIL.finditer(line):
             if not EMAIL_OK.search(m.group(1)):

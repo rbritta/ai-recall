@@ -1,11 +1,13 @@
 """The index: one SQLite file with the documents, their chunks, a full-text index and the vectors.
 
 Words are searched with SQLite's FTS5 (BM25 ranking, accents folded). Vectors are float16 blobs keyed by
-the hash of the text that was embedded, so a chunk whose text did not change is never embedded twice,
-even when its document is re-indexed. There is no vector database: a brute-force dot product in numpy
-over a few hundred thousand chunks takes milliseconds, and there is one less moving part to corrupt.
+the embedder that made them and the hash of the text it embedded, so a chunk whose text did not change is
+never embedded twice, even when its document is re-indexed, and a change of model keeps the old vectors
+until the new set is complete. There is no vector database: a dot product in numpy over every vector
+(scripts/bench.py measures it) and one less moving part to corrupt.
 
-One writer (sync) and any number of readers (search, the MCP server) can use the file at once (WAL).
+One writer (sync, one at a time: `writer`) and any number of readers (search, the MCP server) can use
+the file at once (WAL).
 """
 
 from __future__ import annotations
@@ -49,7 +51,13 @@ class Busy(Exception):
     """Another sync holds the index."""
 
 
-SCHEMA_VERSION = 1
+class IndexTooNew(Exception):
+    """The index file was made by a newer version of ai-recall."""
+
+
+SCHEMA_VERSION = 2
+
+VECTORS = "CREATE TABLE IF NOT EXISTS vectors(embedder TEXT NOT NULL, hash TEXT NOT NULL, v BLOB NOT NULL, PRIMARY KEY(embedder, hash))"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -80,9 +88,10 @@ CREATE TABLE IF NOT EXISTS chunks(
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks(doc_id, ord);
 CREATE INDEX IF NOT EXISTS chunks_hash ON chunks(hash);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(title, heading, text, tokenize='unicode61 remove_diacritics 2');
-CREATE TABLE IF NOT EXISTS vectors(hash TEXT PRIMARY KEY, v BLOB NOT NULL);
+{vectors};
+CREATE TABLE IF NOT EXISTS refused(embedder TEXT NOT NULL, hash TEXT NOT NULL, error TEXT, at REAL, PRIMARY KEY(embedder, hash));
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vocab USING fts5vocab('chunks_fts', 'row');
-"""
+""".format(vectors=VECTORS)
 
 
 class Store:
@@ -95,9 +104,35 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
-        if self.get_meta("schema") is None:
+        schema = self.get_meta("schema")
+        if schema is None:
             self.set_meta("schema", SCHEMA_VERSION)
             self.db.commit()
+        elif schema > SCHEMA_VERSION:
+            self.db.close()
+            raise IndexTooNew(f"{self.path} was made by a newer ai-recall (index schema {schema}); upgrade ai-recall")
+        elif schema < SCHEMA_VERSION:
+            self._migrate(schema)
+
+    def _migrate(self, schema: int) -> None:
+        """Bring an index made by an earlier version up to date, keeping its vectors: in one transaction, so
+        a crash leaves the old index, and taken by one process while another one waits."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            schema = self.get_meta("schema")  # another process may have done it while this one waited
+            if schema < 2:
+                # 1: vectors keyed by hash alone, for the one embedder named in meta
+                self.db.execute("ALTER TABLE vectors RENAME TO vectors_v1")
+                self.db.execute(VECTORS)
+                self.db.execute(
+                    "INSERT INTO vectors(embedder, hash, v) SELECT ?, hash, v FROM vectors_v1", (self.get_meta("embedder") or "",)
+                )
+                self.db.execute("DROP TABLE vectors_v1")
+            self.set_meta("schema", SCHEMA_VERSION)
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
 
     def close(self):
         self.db.close()
@@ -130,11 +165,18 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (key, json.dumps(value)))
 
     def generation(self) -> int:
-        """Grows on every change, so a reader knows when its cached vectors are stale."""
+        """Grows on every change."""
         return int(self.get_meta("generation", 0))
 
-    def bump(self) -> None:
+    def vector_generation(self) -> int:
+        """Grows on every change to what search by meaning reads, so a reader knows its vectors are stale
+        (and does not reload them for a change to a source searched by words only)."""
+        return int(self.get_meta("vector_generation", 0))
+
+    def bump(self, vectors: bool = True) -> None:
         self.set_meta("generation", self.generation() + 1)
+        if vectors:
+            self.set_meta("vector_generation", self.vector_generation() + 1)
 
     # documents ------------------------------------------------------------------------------------
 
@@ -193,39 +235,60 @@ class Store:
 
     # vectors --------------------------------------------------------------------------------------
 
-    def missing_vectors(self, limit: int = 256, skip=()) -> list[sqlite3.Row]:
-        """Chunks whose text has no vector yet: hash, and what to embed. `skip`: sources searched by words only."""
+    _MISSING = """FROM chunks c JOIN docs d ON d.id = c.doc_id
+                  WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.embedder = ? AND v.hash = c.hash)
+                    AND NOT EXISTS (SELECT 1 FROM refused r WHERE r.embedder = ? AND r.hash = c.hash)
+                    AND d.source NOT IN ({marks})"""
+
+    def missing_vectors(self, embedder: str, limit: int = 256, skip=()) -> list[sqlite3.Row]:
+        """Chunks whose text has no vector from `embedder` yet (and was not refused by it): hash, and what
+        to embed. `skip`: sources searched by words only."""
         skip = list(skip)
-        return self.db.execute(
-            f"""SELECT c.hash, d.title, c.heading, c.text FROM chunks c JOIN docs d ON d.id = c.doc_id
-               WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.hash = c.hash)
-                 AND d.source NOT IN ({",".join("?" * len(skip))})
-               GROUP BY c.hash LIMIT ?""",
-            (*skip, limit),
-        ).fetchall()
+        sql = (
+            "SELECT c.hash, d.title, c.heading, c.text "
+            + self._MISSING.format(marks=",".join("?" * len(skip)))
+            + " GROUP BY c.hash LIMIT ?"
+        )
+        return self.db.execute(sql, (embedder, embedder, *skip, limit)).fetchall()
 
-    def count_missing_vectors(self, skip=()) -> int:
+    def count_missing_vectors(self, embedder: str, skip=()) -> int:
         skip = list(skip)
-        return self.db.execute(
-            f"""SELECT COUNT(DISTINCT c.hash) FROM chunks c JOIN docs d ON d.id = c.doc_id
-               WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.hash = c.hash) AND d.source NOT IN ({",".join("?" * len(skip))})""",
-            skip,
-        ).fetchone()[0]
+        sql = "SELECT COUNT(DISTINCT c.hash) " + self._MISSING.format(marks=",".join("?" * len(skip)))
+        return self.db.execute(sql, (embedder, embedder, *skip)).fetchone()[0]
 
-    def put_vectors(self, items: list[tuple[str, bytes]]) -> None:
-        self.db.executemany("INSERT OR REPLACE INTO vectors(hash, v) VALUES(?, ?)", items)
+    def count_refused(self, embedder: str) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM refused WHERE embedder = ?", (embedder,)).fetchone()[0]
 
-    def clear_vectors(self) -> None:
-        self.db.execute("DELETE FROM vectors")
+    def put_vectors(self, embedder: str, items: list[tuple[str, bytes]]) -> None:
+        self.db.executemany("INSERT OR REPLACE INTO vectors(embedder, hash, v) VALUES(?, ?, ?)", [(embedder, h, v) for h, v in items])
+
+    def put_refused(self, embedder: str, items: list[tuple[str, str]]) -> None:
+        now = time.time()
+        self.db.executemany(
+            "INSERT OR REPLACE INTO refused(embedder, hash, error, at) VALUES(?, ?, ?, ?)", [(embedder, h, e, now) for h, e in items]
+        )
+
+    def vector_embedders(self) -> list[str]:
+        return [r[0] for r in self.db.execute("SELECT DISTINCT embedder FROM vectors")]
+
+    def drop_vectors_except(self, embedder: str) -> int:
+        """Forget the vectors of other embedders: once the new set is complete, they are dead weight."""
+        n = self.db.execute("DELETE FROM vectors WHERE embedder != ?", (embedder,)).rowcount
+        self.db.execute("DELETE FROM refused WHERE embedder != ?", (embedder,))
+        return n
 
     def drop_orphan_vectors(self) -> int:
-        return self.db.execute("DELETE FROM vectors WHERE hash NOT IN (SELECT hash FROM chunks)").rowcount
+        """Vectors of text no chunk has any more (a file edited 50 times leaves 49)."""
+        n = self.db.execute("DELETE FROM vectors WHERE hash NOT IN (SELECT hash FROM chunks)").rowcount
+        self.db.execute("DELETE FROM refused WHERE hash NOT IN (SELECT hash FROM chunks)")
+        return n
 
-    def vector_rows(self):
-        """chunk id, source, time and vector of every chunk that has one."""
+    def vector_rows(self, embedder: str):
+        """chunk id, source, time and vector of every chunk that has one from `embedder`."""
         return self.db.execute(
             """SELECT c.id, d.source, d.time, v.v FROM chunks c JOIN docs d ON d.id = c.doc_id
-               JOIN vectors v ON v.hash = c.hash"""
+               JOIN vectors v ON v.embedder = ? AND v.hash = c.hash""",
+            (embedder,),
         )
 
     # reading --------------------------------------------------------------------------------------

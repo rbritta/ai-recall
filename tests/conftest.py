@@ -91,6 +91,21 @@ CORPUS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def close_what_was_opened(monkeypatch):
+    """Every Recall a test makes is closed after it, even when the test fails halfway."""
+    made, init = [], Recall.__init__
+
+    def tracking(self, *args, **kw):
+        init(self, *args, **kw)
+        made.append(self)
+
+    monkeypatch.setattr(Recall, "__init__", tracking)
+    yield
+    for r in made:
+        r.close()
+
+
 def make_recall(tmp_path: Path, sources: list[dict], embedder=True, files=None, search=None) -> Recall:
     write(tmp_path / "data", files if files is not None else CORPUS)
     config = parse_config({"index": "index.db", "sources": sources, "search": search or {}}, tmp_path)
