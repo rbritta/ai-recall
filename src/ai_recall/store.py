@@ -141,18 +141,23 @@ class Store:
 
     # vectors --------------------------------------------------------------------------------------
 
-    def missing_vectors(self, limit: int = 256) -> list[sqlite3.Row]:
-        """Chunks whose text has no vector yet: hash, and what to embed."""
+    def missing_vectors(self, limit: int = 256, skip=()) -> list[sqlite3.Row]:
+        """Chunks whose text has no vector yet: hash, and what to embed. `skip`: sources searched by words only."""
+        skip = list(skip)
         return self.db.execute(
-            """SELECT c.hash, d.title, c.heading, c.text FROM chunks c JOIN docs d ON d.id = c.doc_id
+            f"""SELECT c.hash, d.title, c.heading, c.text FROM chunks c JOIN docs d ON d.id = c.doc_id
                WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.hash = c.hash)
+                 AND d.source NOT IN ({",".join("?" * len(skip))})
                GROUP BY c.hash LIMIT ?""",
-            (limit,),
+            (*skip, limit),
         ).fetchall()
 
-    def count_missing_vectors(self) -> int:
+    def count_missing_vectors(self, skip=()) -> int:
+        skip = list(skip)
         return self.db.execute(
-            "SELECT COUNT(DISTINCT c.hash) FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.hash = c.hash)"
+            f"""SELECT COUNT(DISTINCT c.hash) FROM chunks c JOIN docs d ON d.id = c.doc_id
+               WHERE NOT EXISTS (SELECT 1 FROM vectors v WHERE v.hash = c.hash) AND d.source NOT IN ({",".join("?" * len(skip))})""",
+            skip,
         ).fetchone()[0]
 
     def put_vectors(self, items: list[tuple[str, bytes]]) -> None:

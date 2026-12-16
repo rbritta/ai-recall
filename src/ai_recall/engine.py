@@ -86,6 +86,10 @@ class Recall:
             self.sources[s["name"]] = make_source(s, config.root)
             if s.get("join") not in (None, "keyword", "semantic"):
                 raise ConfigError(f'source {s["name"]!r}: join must be "keyword" or "semantic"')
+            if not isinstance(s.get("embed", True), bool):
+                raise ConfigError(f"source {s['name']!r}: embed must be true or false")
+        # sources searched by words only (logs, say): their passages are never embedded
+        self.words_only = [s["name"] for s in config.sources if s.get("embed") is False]
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
         self.per_doc = int(config.search.get("per_doc", 2))
         self.common_share = float(config.search.get("common_share", 0.15))
@@ -132,7 +136,7 @@ class Recall:
                 store.commit()
         if embed and self.embedder.enabled:
             self._embed_missing(rep)
-        rep.missing_vectors = store.count_missing_vectors() if self.embedder.enabled else 0
+        rep.missing_vectors = store.count_missing_vectors(self.words_only) if self.embedder.enabled else 0
         rep.seconds = time.time() - t0
         return rep
 
@@ -172,10 +176,10 @@ class Recall:
 
     def _embed_missing(self, rep):
         store = self.store
-        total = store.count_missing_vectors()
+        total = store.count_missing_vectors(self.words_only)
         done = 0
         while True:
-            rows = store.missing_vectors(limit=max(self.embedder.batch * 4, 64))
+            rows = store.missing_vectors(limit=max(self.embedder.batch * 4, 64), skip=self.words_only)
             if not rows:
                 break
             texts = [embed_text(r["title"], r["heading"], r["text"]) for r in rows]

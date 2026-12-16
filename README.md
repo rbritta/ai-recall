@@ -104,6 +104,7 @@ path = "~/notes"
 include = ["**/*.md", "**/*.txt"]    # the default
 exclude = ["archive/**"]
 max_age_days = 3                     # optional: only files changed lately (daily logs)
+embed = false                        # optional: search it by words only; its passages are never embedded
 
 [[sources]]
 name = "tickets"

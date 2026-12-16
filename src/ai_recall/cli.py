@@ -102,7 +102,7 @@ def cmd_sources(args) -> int:
     r = _recall(args)
     try:
         rows = r.list_sources()
-        missing = r.store.count_missing_vectors() if r.embedder.enabled else None
+        missing = r.store.count_missing_vectors(r.words_only) if r.embedder.enabled else None
         embedder = r.embedder.id if r.embedder.enabled else "none (search by words only)"
     finally:
         r.close()

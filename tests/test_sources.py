@@ -188,6 +188,23 @@ def test_a_live_source_on_our_scale_joins_our_list(tmp_path):
         make_recall(tmp_path / "bad", [{"name": "chat", "kind": "python", "module": str(tmp_path / "plug.py"), "join": "both"}])
 
 
+def test_a_source_can_be_searched_by_words_only(tmp_path):
+    r = make_recall(
+        tmp_path,
+        [
+            {"name": "docs", "kind": "folder", "path": "data", "include": ["notes/**"]},
+            {"name": "logs", "kind": "folder", "path": "data", "include": ["*.md"], "embed": False},
+        ],
+    )
+    rep = r.sync()
+    assert rep.missing_vectors == 0 and rep.embedded > 0
+    assert r.store.count_missing_vectors() > 0, "the log passages have none, and nothing waits for them"
+    assert {h.source for h in r.search("keys", mode="semantic")[0]} == {"docs"}
+    assert "logs" in {h.source for h in r.search("rotate keys", mode="keyword")[0]}
+    with pytest.raises(ConfigError, match="embed"):
+        make_recall(tmp_path / "bad", [{"name": "logs", "kind": "folder", "path": "data", "embed": "no"}])
+
+
 def test_an_indexed_plugin_source(tmp_path):
     (tmp_path / "plug.py").write_text(
         textwrap.dedent("""
