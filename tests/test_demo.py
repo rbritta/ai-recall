@@ -113,6 +113,24 @@ def test_the_cross_validated_fusions_in_the_readme(demo, readme):
     per, grid, _ = cv_mod.measure(demo["copy"] / "recall.toml", demo["copy"] / "questions.jsonl")
     cv = cv_mod.cross_validate(per, grid)
     zscore, convex, rrf = (f"{cv[f]['held_mrr']:.2f}" for f in ("zscore", "convex", "rrf"))
-    assert zscore == convex, "the README gives one number for both"
-    claim = f"z-score and min-max reach {zscore} on the demo and rank fusion {rrf}"
+    claim = f"z-score and min-max reach {zscore} and {convex} on the demo and rank fusion {rrf}"
     assert claim in readme, "README.md is out of date; it should say: " + claim
+
+
+def test_the_search_at_the_top_of_the_readme_is_what_it_prints(demo, readme, capsys):
+    import re
+
+    from ai_recall.cli import main
+
+    command = '$ ai-recall search "the robot keeps halting because it gets too hot" -k 3\n'
+    shown = readme.split(command, 1)[1].split("```", 1)[0]
+    capsys.readouterr()
+    assert (
+        main(["--config", str(demo["copy"] / "recall.toml"), "search", "the robot keeps halting because it gets too hot", "-k", "3"]) == 0
+    )
+    printed = capsys.readouterr().out
+
+    def undated(text):  # a file's date is when it was checked out
+        return re.sub(r"  \d{4}-\d{2}-\d{2}$", "  DATE", text, flags=re.M)
+
+    assert undated(printed) == undated(shown), "README.md is out of date; the search prints:\n" + printed

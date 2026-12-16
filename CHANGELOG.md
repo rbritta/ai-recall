@@ -31,7 +31,6 @@ Changed:
 - Rank fusion takes the lists' weights and a configurable `rrf_k`.
 - A live source without a `weight` weighs like words when there is no search by meaning.
 - Vectors are held in memory as float32 (about 25 times faster search); `vectors = "float16"` keeps the old footprint.
-- A query term is dropped for being common only once it is in 1,000 passages or more: on a small index dropping bought no speed and lost words of the domain. The demo moved (words 0.75 to 0.80 at hit@3, hybrid MRR 0.91 to 0.89).
 - The values of sources, windows and the embedder are checked like `[search]`; `serve` stops before the handshake when a folder or file is not there, or a path uses an unset variable.
 - Eval: the phrases in `contains` are one target in recall@k; a question whose search fails is a row with a warning, not the end of the run; a target missing from the index fails the gates.
 - MCP: arguments of the wrong type get a plain answer; errors and warnings say what happened in general words, details go to stderr; web links reach the model; `open` sends its text once and gives the next ref; hits carry each list's raw score; a plugin's print no longer corrupts the protocol; `serve` fails before the handshake when the configuration cannot run.

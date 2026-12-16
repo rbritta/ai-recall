@@ -36,7 +36,7 @@ def fold(s: str) -> str:
 
 TOKEN = re.compile(r"[^\W_]+", re.UNICODE)  # what FTS5's unicode61 tokenizer keeps
 COMMON_SHARE = 0.15
-COMMON_MIN = 1000  # below this many passages in a term, it stays: on a small index dropping buys no speed and loses words
+COMMON_MIN = 5
 
 
 def query_terms(query: str) -> tuple[list[str], list[str]]:

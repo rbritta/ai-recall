@@ -8,15 +8,14 @@ One search over everything you keep (notes, docs, transcripts, logs, chats), by 
 
 ```text
 $ ai-recall search "the robot keeps halting because it gets too hot" -k 3
-1. docs:runbooks/errors.md#L15-L19  Error codes > LR-5003 Motor controller over temperature  2026-12-01
-   A joint motor controller passed 85 C and the arm stopped to protect itself. Check that the cabinet fan
-   spins and the air filter is clean, wait ten minutes, and resume. Three of these in a day mean a service visit.
+1. docs:runbooks/errors.md#L15-L19  Error codes > LR-5003 Motor controller over temperature  2026-12-16
+   A joint motor controller passed 85 C and the arm stopped to protect itself. Check that the cabinet fan spins and the air filter is clean, wait ten minutes, and resume. Three of these in a day mean a service visit.
    (semantic #1)
-2. docs:runbooks/errors.md#L5-L8  Error codes > LR-2207 Firmware mismatch  2026-12-01
-   ...
+2. docs:runbooks/errors.md#L5-L8  Error codes > LR-2207 Firmware mismatch  2026-12-16
+   The robot's firmware is older than the controller expects. Schedule an OTA update from the fleet console; the robot stays in safe mode until it is done.
    (keyword #4, semantic #3)
 3. chat:support@1  support  2026-11-25
-   Ana: Customer in Lyon says the arm stops every hour or so with a temperature error Ben: LR-5003? ...
+   Ana: Customer in Lyon says the arm stops every hour or so with a temperature error Ben: LR-5003? Ask them to check the cabinet fan, theirs is in a dusty workshop Ana: Fan was clogged with sawdust. Cleaned, running fine now
    (semantic #2)
 ```
 
@@ -109,27 +108,27 @@ The demo's 44 questions are of four kinds: exact codes and names, paraphrases wo
 
 | | hit@1 | hit@3 | hit@10 | mrr |
 |---|---|---|---|---|
-| words only | 0.68 | 0.80 | 0.82 | 0.74 |
+| words only | 0.68 | 0.75 | 0.82 | 0.73 |
 | meaning only | 0.80 | 0.95 | 0.95 | 0.86 |
-| hybrid, rank fusion (RRF) | 0.73 | 0.89 | 0.91 | 0.81 |
-| hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.86 |
-| hybrid, z-score fusion (default) | 0.82 | 0.98 | 0.98 | 0.89 |
+| hybrid, rank fusion (RRF) | 0.73 | 0.86 | 0.91 | 0.80 |
+| hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.87 |
+| hybrid, z-score fusion (default) | 0.84 | 0.98 | 0.98 | 0.91 |
 
 The table, the one below and the numbers in this section are checked against the eval on every push (`tests/test_demo.py`), so they cannot drift from the code. The hybrid rows use the default weight of meaning, `alpha = 0.6`, and rank fusion its usual constant, 60; across weights, the MRR is:
 
 | alpha | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
 |---|---|---|---|---|---|---|
-| z-score | 0.79 | 0.81 | 0.85 | 0.89 | 0.92 | 0.91 |
-| min-max | 0.78 | 0.80 | 0.82 | 0.86 | 0.92 | 0.92 |
-| rank fusion | 0.79 | 0.80 | 0.80 | 0.81 | 0.81 | 0.81 |
+| z-score | 0.80 | 0.83 | 0.85 | 0.91 | 0.92 | 0.89 |
+| min-max | 0.77 | 0.80 | 0.83 | 0.87 | 0.92 | 0.92 |
+| rank fusion | 0.78 | 0.80 | 0.81 | 0.80 | 0.79 | 0.80 |
 
 What it shows, and how sure it is (on 44 questions, one question is 0.02; `ai-recall eval` gives each MRR a 95% bootstrap interval, and compares modes question by question with an exact McNemar test and an interval for the difference in MRR):
 
-- **Words alone miss paraphrases**: 0.65 at hit@3 on the 20 paraphrases ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature"). Hybrid finds 8 questions in its first three that words alone miss, and misses none they find (p = 0.0078).
-- **Meaning alone blurs look-alike codes**: asked "LR-5007 what to do", it ranks the catalog entries for LR-5006 and LR-5004 above LR-5007, and since at most two passages of a document come first, LR-5007 falls out of the first ten; words put it first. Against meaning alone, hybrid is ahead by one question at hit@3 and by 0.03 in MRR (interval -0.04 to +0.11): on 44 questions, no significant difference.
-- **Rank fusion at its usual constant is behind here.** At `alpha = 0.6`, z-score fusion finds 4 questions in its first three that rank fusion with k = 60 misses, and none the other way, and is 0.08 ahead in MRR (0.03 to 0.15). Adding 1 / (60 + rank) from each list makes rank 1 and rank 5 worth nearly the same, so a clear winner barely stands out. With a small constant it catches up: k = 2 at 0.7 reaches 0.88 (`--rrf-k` sweeps it).
-- **Tuned, the fusions are close, and which one leads depends on the set.** [`scripts/fusion_cv.py`](scripts/fusion_cv.py) chooses each fusion's weight (and rank fusion's constant) on four fifths of the questions and measures it on the other fifth, over 20 shuffles. On held-out questions, z-score and min-max reach 0.91 on the demo and rank fusion 0.86; on the private set below, rank fusion reaches 0.69 and the other two 0.64 and 0.65. These differences are within the noise of either set.
-- **Why z-score at 0.6 is the default**: it is within 0.03 of the best setting on both sets (0.89 against 0.92 here, 0.69 against 0.72 on the private set), while rank fusion at its usual constant is 0.11 behind on the demo. It was chosen on these same sets, so this says it fits them, not that it transfers; `ai-recall eval questions.jsonl --fusion zscore,convex,rrf --alpha 0.5,0.6,0.7` runs the sweep on yours.
+- **Words alone miss paraphrases**: 0.55 at hit@3 on the 20 paraphrases ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature"). Hybrid finds 10 questions in its first three that words alone miss, and misses none they find (p = 0.002).
+- **Meaning alone blurs look-alike codes**: asked "LR-5007 what to do", it ranks the catalog entries for LR-5006 and LR-5004 above LR-5007, and since at most two passages of a document come first, LR-5007 falls out of the first ten; words put it first. Against meaning alone, hybrid is ahead by one question at hit@3 and by 0.04 in MRR (interval -0.01 to +0.11): on 44 questions, no significant difference.
+- **Rank fusion at its usual constant is behind here.** At `alpha = 0.6`, z-score fusion finds 5 questions in its first three that rank fusion with k = 60 misses, and none the other way, and is 0.11 ahead in MRR (0.03 to 0.19). Adding 1 / (60 + rank) from each list makes rank 1 and rank 5 worth nearly the same, so a clear winner barely stands out. With a small constant it catches up: k = 2 at 0.7 reaches 0.89 (`--rrf-k` sweeps it).
+- **Tuned, the fusions are close, and which one leads depends on the set.** [`scripts/fusion_cv.py`](scripts/fusion_cv.py) chooses each fusion's weight (and rank fusion's constant) on four fifths of the questions and measures it on the other fifth, over 20 shuffles. On held-out questions, z-score and min-max reach 0.90 and 0.91 on the demo and rank fusion 0.88; on the private set below, rank fusion reaches 0.69 and the other two 0.64 and 0.65. These differences are within the noise of either set.
+- **Why z-score at 0.6 is the default**: it is within 0.03 of the best setting on both sets (0.91 against 0.92 here, 0.69 against 0.72 on the private set), while rank fusion at its usual constant is 0.12 behind on the demo. It was chosen on these same sets, so this says it fits them, not that it transfers; `ai-recall eval questions.jsonl --fusion zscore,convex,rrf --alpha 0.5,0.6,0.7` runs the sweep on yours.
 
 A second, private eval runs on a real personal index: 60,000 passages in Portuguese from chat transcripts, notes, a journal and project docs, plus two live sources searched at query time. Its 32 questions were written by Claude, the model that helped build ai-recall, each from a passage drawn at random from the index (by source: notes, transcripts, extracted facts, journal, project docs), looking at that passage only; the target is a phrase of that passage (`contains`). The data stays private; the numbers do not:
 
@@ -183,7 +182,7 @@ The method is not new. Standardizing each list's scores before adding them is wh
 
 **Chunking.** Markdown is cut at headings, and each passage keeps its heading path ("Error codes > LR-5003 ...") and its line numbers. Other text is cut at blank lines, then at lines, up to 1,200 characters; a line longer than that is cut at a sentence end or a space, and its parts get refs of their own (`#c2`). Records (JSON Lines, SQLite rows) are one passage each, or conversation windows: consecutive messages of the same chat, closed after a silence, the way the conversation reads.
 
-**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages, and in at least 1,000 of them ("the", "and" in a large index), is dropped from the query, measured on the index itself, so this works in any language without a stopword list. What it buys is speed, not ranking: such a term matches most of the index, and dropping it makes word search about four times faster on the private index (median 20 ms against 77 ms) and moves none of its answers. A smaller index keeps every term: in the demo's 63 passages, 15% is 9, and words of the domain like "fleet" and "console" would go while "why" and "was" stayed.
+**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages is dropped from the query, measured on the index itself, so this works in any language without a stopword list. In a large index that is "the" and "and"; in a small one it takes words of its subject too: in the demo's 63 passages the limit is 9, so "fleet" and "console" (10 each) go while "why" and "was" (2) stay. What it buys depends on the size. On the private index (60,000 passages) it moves no answer and makes word search four times faster (median 20 ms against 77 ms). On the demo, words alone lose two questions at hit@3 for it, and hybrid gains (MRR 0.91 against 0.89): kept, a term in nearly every passage ("the" is in 57 of 63) fills the word list with weak matches, which flattens its standard scores, and "the robot keeps halting because it gets too hot" ranks a firmware error above the over-temperature one. `common_share` sets the share; at 0.3 words alone get one of the two back with the same hybrid numbers, and word search takes twice as long on the private index.
 
 **Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
 
@@ -306,7 +305,7 @@ fusion = "zscore"            # or "convex" (min-max) or "rrf"
 rrf_k = 60                   # the rank fusion constant
 per_doc = 2                  # passages of one document before the others; 0 for no limit
 pool = 50                    # candidates taken from each list before fusing
-common_share = 0.15          # drop query terms found in more than this share of passages (and in 1,000 or more)
+common_share = 0.15          # drop query terms found in more than this share of passages
 max_chars = 1200             # passage size
 vectors = "float32"          # in memory; "float16" halves it, at about 25 times the search time
 ```
