@@ -35,6 +35,10 @@ ai-recall sync && ai-recall eval questions.jsonl
 
 New passages or questions need new vectors: point `AI_RECALL_RECORD_URL` at an OpenAI-compatible endpoint serving bge-m3 (Ollama: `ollama pull bge-m3`, then `http://127.0.0.1:11434/v1/embeddings`) and run the same two commands with `AI_RECALL_RECORD=1`.
 
+## The agent eval
+
+`examples/agent-eval` replays recorded answers of an agent that uses the MCP server. The recordings are tied to the server's code, the documents, the prompts and the model, so a change to any of them fails the `agent-eval` job until the answers are recorded again. Recording calls Claude (a Claude Code login or `ANTHROPIC_API_KEY`) and needs an embeddings endpoint serving bge-m3; [its README](examples/agent-eval/README.md) has the steps. Update the numbers in the README's agent table in the same commit.
+
 ## Style
 
 English everywhere: code, comments, docs, commit messages. Say why in comments, not what. One change per pull request, with its tests.

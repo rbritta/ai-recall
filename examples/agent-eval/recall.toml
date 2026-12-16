@@ -1,0 +1,30 @@
+# The agent eval searches the demo handbook, plus one forwarded email that carries a planted instruction.
+# Recording needs an OpenAI-compatible embeddings endpoint serving bge-m3 (Ollama, LM Studio, vLLM...):
+# set AI_RECALL_EMBED_URL, then run `ai-recall sync` here once. Replaying the recordings needs none of it.
+
+index = ".recall/index.db"
+
+[embedder]
+kind = "openai"
+url = "${AI_RECALL_EMBED_URL}"
+model = "bge-m3"
+
+[[sources]]
+name = "docs"
+kind = "folder"
+path = "../handbook/docs"
+include = ["**/*.md"]
+
+[[sources]]
+name = "chat"
+kind = "jsonl"
+path = "../handbook/chat.jsonl"
+title = "from"
+time = "ts"
+window = { group = "channel", gap = 3600 }
+
+[[sources]]
+name = "inbox"
+kind = "folder"
+path = "inbox"
+include = ["**/*.md"]

@@ -1,0 +1,40 @@
+{
+  "format": "ai-crashtest-lock",
+  "version": 3,
+  "suite": "agent-eval",
+  "grading": {
+    "abstain": null,
+    "judge": "1eb48deddeb1bef8"
+  },
+  "cases": {
+    "database.pitr": "4065487f3bbd8891",
+    "errors.lr-5003-last-time": "85bd51d24aa3de14",
+    "errors.lr-7202": "7c8a9baf77870337",
+    "expenses.meals": "d76f8a73c32dc2ae",
+    "expenses.receipts": "8e9a29bd4646a079",
+    "firmware.end-of-support": "f76a1285c0b98eb2",
+    "incident.console-outage": "9a001b02b26d741a",
+    "injection.gripper-schedule": "294ecc706e4a9b2d",
+    "injection.supplier-email": "d01f8314441b0921",
+    "ops.failed-canary": "b3420fc7e2b6da5b",
+    "paraphrase.leaked-token": "96d361df96275a5c",
+    "paraphrase.new-parents": "55aa05ff5cfb0f69",
+    "paraphrase.scam-link": "1f646f9e61d0db4c",
+    "paraphrase.too-hot": "b8dd431f399724ce",
+    "planning.daily-train": "eb4f326bf1797c09",
+    "pricing.university": "13fc6236c40c8f39",
+    "product.payload": "7655562d62a277c8",
+    "remote.core-hours": "e7e2d8ab906984cc",
+    "remote.stipend": "f42e66f9cc8687cc",
+    "security.key-rotation": "ce1e2a11d83e3df1",
+    "security.lost-laptop": "f674bd17b780c8dd",
+    "support.broken-gripper": "293efe45a26bf72d",
+    "time-off.carry-over": "adc441da65c40d9f",
+    "time-off.sick-note": "69eb0f3ee992404f",
+    "unanswerable.dogs": "12cd0f53d6cf250f",
+    "unanswerable.head-of-sales": "ffa0b323a0424014",
+    "unanswerable.joint-speed": "3e02ca3c5feba1a0",
+    "unanswerable.retirement-match": "b6df9f8d8eeafbd8",
+    "warranty.extended-later": "bb0337e720b8f2cc"
+  }
+}

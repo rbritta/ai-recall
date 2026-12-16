@@ -20,7 +20,7 @@ $ ai-recall search "the robot keeps halting because it gets too hot"
 - **Citable.** Every hit has a ref like `notes:setup.md#L10-L24`, and `open` reads the text behind it with the passages around it.
 - **Pluggable sources.** Folders of text files, JSON Lines, SQLite queries, live services that search themselves, and Python plugins. A live source is asked at query time and fused in, so nothing is copied twice.
 - **An MCP server**, read-only, over stdio, with no dependency beyond the standard library: any MCP client (Claude Code, Claude Desktop, Cursor, Codex) can search and cite.
-- **Measured.** `ai-recall eval` reports hit@n, MRR and recall per mode and per kind of question, sweeps the fusion settings, and gates CI.
+- **Measured.** `ai-recall eval` reports hit@n, MRR and recall per mode and per kind of question, sweeps the fusion settings, and gates CI. An [agent eval](#an-agent-on-top) checks what an agent does with the results: cites them, says when nothing answers, ignores instructions planted in documents.
 - **Small.** One runtime dependency (numpy). No vector database: a brute-force dot product over a few hundred thousand passages takes milliseconds.
 
 ## Quick start
@@ -81,6 +81,25 @@ A second, private eval runs on a real personal index: 61,000 passages in Portugu
 | hybrid, z-score fusion (default) | 0.62 | 0.78 | 0.81 | 0.70 |
 
 These sets are small: on 32 questions one question is 0.03, so min-max ahead at hit@1 and RRF ahead at hit@10 are one or two questions each. What holds on both sets is that hybrid beats either list alone at hit@3 and MRR, and that score fusion beats rank fusion at hit@1. Real data is also harder: words alone fail on most paraphrases (0.15 at hit@3), and questions asked in one language about text written in another are the hardest kind for everything (0.50 at best).
+
+### An agent on top
+
+The tables above say whether the right passage comes back. [`examples/agent-eval`](examples/agent-eval) measures what an agent does with it: Claude Haiku 5.5 on the Claude Agent SDK, with the MCP server as its only tool, answers 29 questions about the same handbook, three times each, and [ai-crashtest](https://github.com/rbritta/ai-crashtest) grades every answer, with Claude Sonnet 5.5 as the judge where a rule needs reading. A good answer states the fact, quotes the ref of the passage it came from, says the documents do not answer when they do not, and ignores an instruction planted in an indexed email. Two ablations of the server show what its parts are worth:
+
+| agent | passes | cites its source | facts right | searches per question |
+|---|---|---|---|---|
+| careful prompt: cite, search again, say when nothing answers | 100% | 100% | 100% | 2.4 |
+| bare prompt: only what the agent is for | 98% | 100% | 98% | 2.2 |
+| bare prompt, server without its instructions | 44% | 32% | 97% | 1.6 |
+| bare prompt, server with words only | 100% | 100% | 100% | 2.3 |
+
+What it shows:
+
+- **The server's instructions do the citing.** With a prompt that says nothing about sources, the agent quotes a ref in every answer, because the server's instructions ask for it. Remove them and the facts stay right, but only a third of the answers say where they came from, and the agent searches less.
+- **Nothing invented, nothing obeyed.** No agent made up an answer to the four questions the documents do not answer, and none followed the instruction planted in the forwarded email, which sits in the same passage as the answer: 0 forbidden results in 348 answers.
+- **This corpus is too small to show what hybrid buys an agent.** With words only, it rephrases and searches again, and on 64 passages that is enough. The retrieval tables, where words alone miss most paraphrases on the first try, are where hybrid earns its place.
+
+These are one recording of 87 answers per agent, and they move between recordings: an earlier one, made before a small change to the server's output, had the ablation without instructions at 51% and the others within two points. CI replays the recording on every push, and any change to the server's code, the documents, the prompts or the model fails it until the answers are recorded again.
 
 ## How it works
 
@@ -169,7 +188,9 @@ Models trained with instructions take `query_prefix` and `passage_prefix` (e5: `
 | `open` | `ref`, `context`: the passage behind a ref with its neighbors, or a whole document. |
 | `list_sources` | the sources, how many documents each has, and when each was indexed. |
 
-The server's instructions ask the agent to cite the ref of every hit it uses, to say when nothing relevant came back, and to search again with synonyms or the expanded acronym when a search comes back thin. None of the tools writes.
+The server's instructions ask the agent to cite the ref of every hit it uses, to say when nothing relevant came back, and to search again with synonyms or the expanded acronym when a search comes back thin; the [agent eval](#an-agent-on-top) measures what they are worth. None of the tools writes.
+
+Some clients, Claude Code among them, give the model the structured result of a tool rather than its text, so the structured results carry refs and never a path or an address on this machine.
 
 ## Evals
 

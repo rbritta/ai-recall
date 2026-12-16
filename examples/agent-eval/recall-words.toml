@@ -1,0 +1,26 @@
+# The words-only ablation: the same sources with no embedder, so the agent searches by words alone.
+
+index = ".recall/words.db"
+
+[embedder]
+kind = "none"
+
+[[sources]]
+name = "docs"
+kind = "folder"
+path = "../handbook/docs"
+include = ["**/*.md"]
+
+[[sources]]
+name = "chat"
+kind = "jsonl"
+path = "../handbook/chat.jsonl"
+title = "from"
+time = "ts"
+window = { group = "channel", gap = 3600 }
+
+[[sources]]
+name = "inbox"
+kind = "folder"
+path = "inbox"
+include = ["**/*.md"]

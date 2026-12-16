@@ -64,3 +64,23 @@ jobs:
         run: |
           ai-recall sync
           ai-recall eval questions.jsonl --gate hit@1=0.8 --gate hit@3=0.95 --gate keyword.hit@3=0.7
+
+  # an agent answering through the MCP server, graded by ai-crashtest: the answers were recorded once, and
+  # any change to the server's code, the documents, the prompts or the model makes them missing, so this
+  # fails until they are recorded again
+  agent-eval:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/agent-eval
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # the Claude Agent SDK is only for recording
+      - run: npm ci --omit=optional
+      - name: The recorded answers replay and their gates pass
+        run: npm test
