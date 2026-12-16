@@ -30,12 +30,15 @@ include = ["**/*.md", "**/*.txt"]    # the default
 exclude = ["archive/**"]             # on top of .git, node_modules, .venv and the like
 max_bytes = 2000000                  # bigger files are left out (the sync report says how many)
 max_age_days = 3                     # optional: only files changed in the last 3 days
+uri = "https://github.com/acme/handbook/blob/main/{key}#L{start}-L{end}"   # optional: a link for each file
 ```
 
 - **Patterns** are paths from the folder, case ignored. `*` and `?` stay within one folder, `**` crosses folders, and `**/` also matches none: `*.md` is the files at the top, `notes/*.md` the ones in `notes`, `**/*.md` all of them.
 - **Chunks.** Markdown (`.md`, `.markdown`, `.mdx`) is cut at headings, and every passage keeps its heading path ("Error codes > LR-5003 ...") and its line numbers. Other text is cut at blank lines, then at lines, then at a sentence end or a space within a line too long for one passage.
-- **Text.** UTF-8, and UTF-8 or UTF-16 with a byte order mark. A file that looks binary is left out.
-- **Time.** A document's time is the file's modification time. A fresh `git clone` sets it to the time of the clone, so a `since` filter over a cloned folder selects everything.
+- **Text.** UTF-8, and UTF-8 or UTF-16 with a byte order mark; a file that is not valid UTF-8 and reads as Windows-1252 (what Notepad saves as "ANSI") is read as that. A file that looks binary is left out.
+- **Links.** Without `uri`, a document's link is its `file:` path, which the agent never sees. With it, `{key}` becomes the file's path in the folder and `{start}` and `{end}` the lines of the passage, so a hit links to its lines on the git host; a hit without lines drops the fragment that names them.
+- **Reading fails.** A file that cannot be read now (locked by another process, a share that is down) keeps what was indexed, and the sync reports it as an error. A folder that comes back empty keeps its documents too, until `ai-recall sync --prune`.
+- **Time.** A document's time is the file's modification time. A fresh `git clone` sets it to the time of the clone, so a `since` filter over a cloned folder selects everything. `max_age_days` is measured at each sync, so in `sync --every` a file leaves the index once it is older.
 
 ## jsonl and sqlite
 

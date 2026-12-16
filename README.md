@@ -6,6 +6,8 @@
 
 One search over everything you keep (notes, docs, transcripts, logs, chats), by words and by meaning, with a source to cite for every hit. It runs locally in one SQLite file, serves AI agents over MCP, and comes with retrieval evals that show whether a change made search better or worse.
 
+It is the memory its author's agents search every day: 60,000 passages of chats, notes, a journal and project docs, plus two live sources. On the demo, words alone find 0.55 of the paraphrased questions in their first three hits, and hybrid finds all of them; CI replays that eval on every push and fails below its gates.
+
 ```text
 $ ai-recall search "the robot keeps halting because it gets too hot" -k 3
 1. docs:runbooks/errors.md#L15-L19  Error codes > LR-5003 Motor controller over temperature  2026-12-16
@@ -80,7 +82,7 @@ Clients configured with JSON (Claude Desktop, Cursor and most others) take the s
 
 Give absolute paths: a client starts the server itself, not from your shell, so it sees neither an activated virtual environment nor your working folder (on Windows the command is `.venv\Scripts\ai-recall.exe`). A config that cannot run (a missing variable, a source that does not exist) stops the server before it starts, with the reason in the client's MCP log.
 
-**In a team**, keep `recall.toml` (with paths relative to it) and the eval questions in the repository you share, and let each machine run its own `sync`: the index is a local SQLite file, cheap to build and kept up to date incrementally. Do not put it on a network share: SQLite's WAL mode, which lets searches read while a sync writes, needs a local disk.
+**In a team**, keep `recall.toml` (with paths relative to it) and the eval questions in the repository you share, and let each machine run its own `sync`: the index is a local SQLite file, cheap to build and kept up to date incrementally, and its folder holds a `.gitignore` of its own, so it never ends up in a commit. Do not put it on a network share: SQLite's WAL mode, which lets searches read while a sync writes, needs a local disk.
 
 **In CI**, an eval can run without a model on vectors recorded once, the way the demo does:
 
@@ -114,7 +116,7 @@ The demo's 44 questions are of four kinds: exact codes and names, paraphrases wo
 | hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.87 |
 | hybrid, z-score fusion (default) | 0.84 | 0.98 | 0.98 | 0.91 |
 
-The table, the one below and the numbers in this section are checked against the eval on every push (`tests/test_demo.py`), so they cannot drift from the code. The hybrid rows use the default weight of meaning, `alpha = 0.6`, and rank fusion its usual constant, 60; across weights, the MRR is:
+The table, the one below and the numbers in this section are checked against the eval on every push (`tests/test_demo.py`), so they cannot drift from the code. Every row is a real search, with what a search does after ranking: at most two passages of one document first (`per_doc`), and terms common across the index left out of the word query. The hybrid rows use the default weight of meaning, `alpha = 0.6`, and rank fusion its usual constant, 60; across weights, the MRR is:
 
 | alpha | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
 |---|---|---|---|---|---|---|
@@ -184,7 +186,7 @@ The method is not new. Standardizing each list's scores before adding them is wh
 
 **Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages is dropped from the query, measured on the index itself, so this works in any language without a stopword list. In a large index that is "the" and "and"; in a small one it takes words of its subject too: in the demo's 63 passages the limit is 9, so "fleet" and "console" (10 each) go while "why" and "was" (2) stay. What it buys depends on the size. On the private index (60,000 passages) it moves no answer and makes word search four times faster (median 20 ms against 77 ms). On the demo, words alone lose two questions at hit@3 for it, and hybrid gains (MRR 0.91 against 0.89): kept, a term in nearly every passage ("the" is in 57 of 63) fills the word list with weak matches, which flattens its standard scores, and "the robot keeps halting because it gets too hot" ranks a firmware error above the over-temperature one. `common_share` sets the share; at 0.3 words alone get one of the two back with the same hybrid numbers, and word search takes twice as long on the private index.
 
-**Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
+**Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete, so a switch abandoned halfway costs nothing; meanwhile, search by meaning covers the passages the new model has embedded, and says how many it could not see. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
 
 **Fusion.** Each list's scores become standard scores (z-scores) over what it returned, then are combined: `alpha` for meaning, `1 - alpha` for words. A passage missing from a list gets that list's lowest score; a list that found one passage, or tied ones, gives them +1 and the rest -1. Each hit carries every list's rank and raw score (BM25, cosine), so an agent can tell a strong match from a loose one. At most two passages of one document come first; its others come after everything else, so one long file does not fill the page.
 
@@ -202,6 +204,7 @@ path = "~/notes"
 include = ["**/*.md", "**/*.txt"]    # the default; * stays in one folder, ** crosses folders
 exclude = ["archive/**"]
 max_age_days = 3                     # optional: only files changed lately (daily logs)
+uri = "https://github.com/acme/notes/blob/main/{key}#L{start}-L{end}"   # optional: a link to each passage
 embed = false                        # optional: search it by words only; its passages are never embedded
 
 [[sources]]

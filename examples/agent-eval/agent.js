@@ -6,8 +6,8 @@
 // To record: npm install (the SDK is an optional dependency), sign in to Claude Code or set
 // ANTHROPIC_API_KEY, put ai-recall on the PATH or point AI_RECALL_COMMAND at it (and AI_RECALL_PYTHON at
 // the Python it is installed in, for the no-instructions server), set AI_RECALL_EMBED_URL, run
-// `ai-recall sync` and `ai-recall --config recall-words.toml sync` in this folder, then run the suite with
-// --record.
+// `AI_RECALL_RECORD=1 python check_server.py --prepare` in this folder (it indexes both configs), then run
+// the suite with --record. README.md has the steps.
 
 const fs = require('node:fs');
 const os = require('node:os');

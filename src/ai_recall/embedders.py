@@ -10,7 +10,7 @@
     query_timeout = 15                                 # seconds for a query: a search does not wait longer
 
     [embedder]
-    kind = "sentence-transformers"                     # pip install ai-recall[local]
+    kind = "sentence-transformers"                     # pip install sentence-transformers
     model = "BAAI/bge-m3"
     device = "cpu"                                     # or "cuda"
 
@@ -166,7 +166,9 @@ class SentenceTransformersEmbedder(Embedder):
             try:
                 from sentence_transformers import SentenceTransformer
             except ImportError as e:
-                raise EmbedderError("sentence-transformers is not installed: pip install ai-recall[local]") from e
+                raise EmbedderError(
+                    "sentence-transformers is not installed: pip install sentence-transformers (the `local` extra of ai-recall)"
+                ) from e
             self._model = SentenceTransformer(self.config["model"], device=self.config.get("device"))
         return self._model
 

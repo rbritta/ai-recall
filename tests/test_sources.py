@@ -26,7 +26,8 @@ def test_jsonl_records_map_fields_and_templates(tmp_path):
             "not an object",
         ],
     )
-    (tmp_path / "data" / "t.jsonl").open("a", encoding="utf-8").write("{broken\n")
+    with (tmp_path / "data" / "t.jsonl").open("a", encoding="utf-8") as f:
+        f.write("{broken\n")
     r = make_recall(
         tmp_path,
         [

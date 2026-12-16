@@ -77,6 +77,10 @@ def test_the_numbers_in_the_readme_prose(demo, readme):
     hybrid, words, meaning = res["hybrid, z-score fusion (default)"], res["words only"], res["meaning only"]
     para = {q.id for q in questions if "paraphrase" in q.tags}
     claims = [f"{words.metrics(para)['hit@3']:.2f} at hit@3 on the {len(para)} paraphrases"]
+    claims.append(
+        f"words alone find {words.metrics(para)['hit@3']:.2f} of the paraphrased questions in their first three hits, and hybrid finds all of them"
+    )
+    assert hybrid.metrics(para)["hit@3"] == 1.0
     wins, losses, p = paired(hybrid, words, 3)
     assert losses == 0, "the README says hybrid misses none that words find"
     claims.append(f"Hybrid finds {wins} questions in its first three that words alone miss, and misses none they find (p = {fmt_p(p)})")

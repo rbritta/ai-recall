@@ -46,6 +46,8 @@ Added:
 - `scripts/fusion_cv.py`: nested cross-validation of the fusion settings, and the README's numbers from it.
 - A folder source can link each file (`uri`, with `{key}`, `{start}` and `{end}`); the index folder gets its own `.gitignore`; `list_sources` says how many passages have no vector yet.
 - CI counts branches in its coverage gate, and checks every number of the README's demo section.
+- The agent eval's planted instruction now leads its email, so every search that returns it shows it to the agent, and no answer to any question may obey it; its table counts the attempts that read it, and how often the first search already returned the source of the answer.
+- A test that leaves an index or a file open fails.
 
 ## 0.1.0
 
