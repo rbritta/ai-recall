@@ -16,7 +16,7 @@ import pytest
 from ai_recall import ConfigError, NotFound, Recall, parse_config
 from ai_recall.cli import main
 from ai_recall.embedders import RecordedEmbedder
-from ai_recall.engine import embed_text
+from ai_recall.indexing import embed_text
 from ai_recall.mcp import Server, _web_link
 from ai_recall.net import HttpError, fetch_json
 from ai_recall.search import make_ref, parse_ref
