@@ -42,7 +42,7 @@ Added:
 - `scripts/bench.py`, and the measured numbers in the README.
 - `docs/SOURCES.md`: every source kind, the HTTP contract and the plugin contract.
 - The agent eval checks the server by behavior: it replays the recorded tool calls instead of fingerprinting the code.
-- The release workflow publishes to PyPI by trusted publishing.
+- The release workflow publishes to PyPI by trusted publishing, and only after all of CI passes on the tagged commit.
 - Eval: `--baseline` lists the questions each mode lost and gained since an earlier `--json`, and `--max-lost` gates on them; `--rrf-k` sweeps rank fusion's constant; comparisons give the difference in MRR with its interval, and Holm-adjusted p-values in a sweep.
 - `scripts/fusion_cv.py`: nested cross-validation of the fusion settings, and the README's numbers from it.
 - A folder source can link each file (`uri`, with `{key}`, `{start}` and `{end}`); the index folder gets its own `.gitignore`; `list_sources` says how many passages have no vector yet.
