@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from .chunking import CHUNKER_VERSION, MAX_CHARS, chunk_text
-from .config import Config, ConfigError, load_config
+from .config import Config, ConfigError, as_list, load_config
 from .embedders import EmbedderError, make_embedder, to_blob
 from .search import (
     COMMON_SHARE,
@@ -152,7 +152,7 @@ class Recall:
             if src.live:
                 continue
             try:
-                self._sync_source(name, src, rep)
+                self._sync_source(name, src, rep, prune)
             except Exception as e:
                 store.db.rollback()
                 known = isinstance(e, (ConfigError, OSError))
@@ -185,19 +185,35 @@ class Recall:
         settings = {k: v for k, v in self.sources[name].config.items() if k not in ("embed", "join", "weight")}
         return fingerprint(json.dumps(settings, sort_keys=True, default=str), self.max_chars, CHUNKER_VERSION)
 
-    def _sync_source(self, name, src, rep):
+    def _sync_source(self, name, src, rep, prune=False):
         store = self.store
         known = store.fingerprints(name)
         shape = self.shape(name)
         same_shape = store.get_meta(f"shape:{name}") == shape
         seen = set()
         changes = 0
+        unreadable = []
+        found = 0
         for key, fp in src.scan():
+            found += 1
             seen.add(key)
-            if same_shape and known.get(key) == fp:
+            if fp is not None and same_shape and known.get(key) == fp:
                 rep.unchanged += 1
                 continue
-            doc = src.load(key)
+            doc, why = None, "cannot be looked at"
+            if fp is not None:
+                try:
+                    doc = src.load(key)
+                except OSError as e:
+                    fp, why = None, e.strerror or type(e).__name__
+            if fp is None:
+                # there but not readable now (locked by another process, say): what is indexed stays
+                unreadable.append(f"{key} ({why})")
+                if key in known:
+                    rep.unchanged += 1
+                else:
+                    seen.discard(key)
+                continue
             if doc is None:
                 # it can no longer be read as text (it turned binary, say): what it said must not stay searchable
                 seen.discard(key)
@@ -216,6 +232,13 @@ class Recall:
             if changes % 200 == 0:
                 store.bump()
                 store.commit()
+        if unreadable:
+            more = f" and {len(unreadable) - 3} more" if len(unreadable) > 3 else ""
+            rep.errors.append(f"{name}: could not read {', '.join(unreadable[:3])}{more}; what was indexed stays")
+        if known and not found and not prune and not getattr(src, "too_old", 0):
+            # a folder that comes back empty is more often a drive not mounted than a source emptied on purpose
+            rep.errors.append(f"{name}: found nothing, so its {len(known)} documents stay (sync --prune drops them)")
+            seen = set(known)
         gone = [k for k in known if k not in seen]
         if gone:
             store.delete_docs(name, gone)
@@ -223,7 +246,7 @@ class Recall:
             changes += len(gone)
         for note in getattr(src, "notes", lambda: [])():
             rep.notes.append(f"{name}: {note}")
-        if not seen:
+        if not found and not known:
             rep.notes.append(f"{name}: no documents (check its path and patterns)")
         store.set_meta(f"shape:{name}", shape)
         if changes:
@@ -278,6 +301,7 @@ class Recall:
         query = (query or "").replace("\0", " ").strip()
         if not query:
             return [], []
+        sources = as_list(sources)
         if sources:
             unknown = [s for s in sources if s not in self.sources]
             if unknown:

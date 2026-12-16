@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .config import as_list
 from .search import MODES, fold, parse_ref
 
 CUTS = (1, 3, 10)
@@ -65,10 +66,10 @@ def load_questions(path: str | Path) -> list[Question]:
         q = Question(
             id=str(d.get("id") or f"q{n}"),
             q=d["q"],
-            relevant=list(d.get("relevant") or []),
-            contains=[d["contains"]] if isinstance(d.get("contains"), str) else list(d.get("contains") or []),
-            tags=list(d.get("tags") or []),
-            sources=d.get("sources"),
+            relevant=as_list(d.get("relevant")),
+            contains=as_list(d.get("contains")),
+            tags=as_list(d.get("tags")),
+            sources=as_list(d.get("sources")) or None,
         )
         if not q.relevant and not q.contains:
             raise ValueError(f"{path}:{n}: question {q.id!r} has neither `relevant` nor `contains`")

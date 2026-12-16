@@ -60,7 +60,8 @@ def render(record: dict, spec: str | None) -> str:
     if not spec:
         return ""
     if "{" in spec:
-        return TEMPLATE.sub(lambda m: _str(get_field(record, m.group(1).strip())), spec).replace("\\n", "\n").strip()
+        # a "\n" written in the template is a line break; one inside a field's value is the field's own text
+        return TEMPLATE.sub(lambda m: _str(get_field(record, m.group(1).strip())), spec.replace("\\n", "\n")).strip()
     return _str(get_field(record, spec)).strip()
 
 
@@ -111,9 +112,9 @@ class RecordSource(Source):
             key = prefix + (str(rid) if rid not in (None, "") else fallback)
             doc = self._document(key, rec)
             if doc is not None:
-                singles.append((doc, rec))
+                singles.append((doc, rec, prefix))
         if not self.window:
-            for doc, _ in singles:
+            for doc, _, _ in singles:
                 yield doc
             return
         yield from self._windows(singles)
@@ -125,11 +126,13 @@ class RecordSource(Source):
         max_records = int(w.get("max_records", 15))
         max_chars = int(w.get("max_chars", 1000))
         keyed = []
-        for i, (doc, rec) in enumerate(singles):
+        for i, (doc, rec, prefix) in enumerate(singles):
             group = _str(get_field(rec, group_field)) if group_field else ""
-            keyed.append((group, doc.time if doc.time is not None else float("-inf"), i, doc))
-        keyed.sort(key=lambda t: (t[0], t[1], t[2]))
+            # a window stays in its file: in an export with a folder per channel, the file is the channel
+            keyed.append((prefix, group, doc.time if doc.time is not None else float("-inf"), i, doc))
+        keyed.sort(key=lambda t: t[:4])
         run: list[tuple[str, Document]] = []
+        run_of = None
 
         def close():
             group = run[0][0]
@@ -149,13 +152,15 @@ class RecordSource(Source):
             )
 
         size = 0
-        for group, t, _, doc in keyed:
+        for prefix, group, _, _, doc in keyed:
             if run:
                 last = run[-1][1]
                 silent = doc.time is not None and last.time is not None and doc.time - last.time > gap
-                if group != run[0][0] or silent or len(run) >= max_records or size + len(doc.text) > max_chars:
+                if (prefix, group) != run_of or silent or len(run) >= max_records or size + len(doc.text) > max_chars:
                     yield close()
                     run, size = [], 0
+            if not run:
+                run_of = (prefix, group)
             run.append((group, doc))
             size += len(doc.text) + len(doc.title) + 2
         if run:
@@ -201,7 +206,9 @@ class JsonlSource(RecordSource):
     def _files(self) -> list[tuple[str, Path]]:
         if not MAGIC.search(self.pattern):
             p = Path(self.pattern)
-            return [(p.name, p)] if p.is_file() else []
+            if not p.is_file():
+                raise ConfigError(f"source {self.name!r}: no file at {p}")
+            return [(p.name, p)]
         prefix = self.pattern[: MAGIC.search(self.pattern).start()]
         base = Path(prefix) if prefix.endswith(("/", "\\")) else Path(prefix).parent
         files = sorted(Path(f) for f in glob.glob(self.pattern, recursive=True) if Path(f).is_file())

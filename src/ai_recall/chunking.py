@@ -15,8 +15,8 @@ import re
 from dataclasses import dataclass
 
 MAX_CHARS = 1200
-CHUNKER_VERSION = 2  # a change in how text is cut makes every document be read again
-HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+CHUNKER_VERSION = 3  # a change in how text is cut makes every document be read again
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$")  # a closing run of # needs a space before it: "C#" keeps its #
 FENCE = re.compile(r"^\s*(```|~~~)")
 SENTENCE_END = re.compile(r"[.!?;:][\"')\]]*\s")
 

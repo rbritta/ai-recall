@@ -30,7 +30,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..chunking import first_heading
-from ..config import ConfigError, resolve_path
+from ..config import ConfigError, as_list, resolve_path
 from . import Document, Source
 
 SKIP_DIRS = {
@@ -131,14 +131,14 @@ class FolderSource(Source):
         if "path" not in config:
             raise ConfigError(f"source {name!r}: a folder source needs `path`")
         self.path = resolve_path(root, config["path"])
-        self.include = list(config.get("include") or ["**/*.md", "**/*.txt"])
-        self.exclude = list(config.get("exclude") or [])
+        self.include = as_list(config.get("include")) or ["**/*.md", "**/*.txt"]
+        self.exclude = as_list(config.get("exclude"))
         self.max_bytes = int(config.get("max_bytes", 2_000_000))
         age = config.get("max_age_days")
-        self.min_mtime = None if age is None else time.time() - float(age) * 86400
+        self.max_age = None if age is None else float(age) * 86400  # measured at each scan: `sync --every` runs for days
         # without "**", a pattern says how deep files can be: do not walk below that
         self.max_depth = None if any("**" in p for p in self.include) else max(p.count("/") for p in self.include)
-        self.too_big = 0
+        self.too_big = self.too_old = 0
 
     def describe(self):
         return f"folder {self.path}"
@@ -158,13 +158,16 @@ class FolderSource(Source):
                     yield rel, Path(folder) / f
 
     def scan(self):
-        self.too_big = 0
+        self.too_big = self.too_old = 0
+        min_mtime = None if self.max_age is None else time.time() - self.max_age
         for rel, full in self._files():
             try:
                 st = full.stat()
             except OSError:
+                yield rel, None  # there, but it cannot be looked at now: not the same as gone
                 continue
-            if self.min_mtime is not None and st.st_mtime < self.min_mtime:
+            if min_mtime is not None and st.st_mtime < min_mtime:
+                self.too_old += 1
                 continue
             if st.st_size > self.max_bytes:
                 self.too_big += 1
@@ -175,12 +178,11 @@ class FolderSource(Source):
         return [f"{self.too_big} file(s) over max_bytes ({self.max_bytes}) left out"] if self.too_big else []
 
     def load(self, key):
+        """The document, or None when it is not text. A file that cannot be read now (locked by another
+        process, say) raises OSError: what it said stays indexed until it can be read again."""
         full = self.path / key
-        try:
-            st = full.stat()
-            raw = full.read_bytes()
-        except OSError:
-            return None
+        st = full.stat()
+        raw = full.read_bytes()
         text = decode(raw)
         if text is None:
             return None

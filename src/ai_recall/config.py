@@ -64,6 +64,14 @@ class Config:
     path: Path | None = None
 
 
+def as_list(value) -> list:
+    """A setting that takes a list, written as one value: `include = "**/*.md"` is one pattern, not its
+    letters."""
+    if value is None or value == "":
+        return []
+    return [value] if isinstance(value, str) else list(value)
+
+
 def resolve_path(root: Path, value: str | os.PathLike) -> Path:
     """`value` with ~ and $VARS expanded, relative to `root` when it is not absolute."""
     if any(c < " " for c in str(value)):  # "C:\notes" in double quotes: TOML read \n as a line break

@@ -223,7 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("sync", parents=[common], help="bring the index up to date")
     s.add_argument("--source", action="append", help="only this source (repeatable)")
-    s.add_argument("--prune", action="store_true", help="also drop sources no longer in the config")
+    s.add_argument("--prune", action="store_true", help="also drop sources no longer in the config, and the documents of a source that found nothing")
     s.add_argument("--no-embed", action="store_true", help="index words now, vectors later")
     s.add_argument("--every", type=float, metavar="SECONDS", help="keep running, syncing every SECONDS")
     s.set_defaults(fn=cmd_sync)
