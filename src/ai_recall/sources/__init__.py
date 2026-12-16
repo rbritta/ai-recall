@@ -156,4 +156,6 @@ def _plugin(name: str, config: dict, root: Path):
     if not hasattr(src, "live"):
         src.live = callable(getattr(src, "search", None)) and not callable(getattr(src, "scan", None))
     src.name = name
+    if not isinstance(getattr(src, "config", None), dict):
+        src.config = config
     return src

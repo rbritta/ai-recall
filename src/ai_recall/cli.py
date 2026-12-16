@@ -48,10 +48,21 @@ def cmd_sync(args) -> int:
     r = _recall(args)
     try:
         while True:
-            rep = r.sync(only=args.source or None, prune=args.prune, embed=not args.no_embed)
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                rep = r.sync(only=args.source or None, prune=args.prune, embed=not args.no_embed, wait=0 if args.every else 60)
+            except (ConfigError, ValueError):
+                raise
+            except Exception as e:  # with --every, one bad round is reported and the next one runs
+                if not args.every:
+                    raise
+                print(f"{stamp} error: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+                time.sleep(args.every)
+                continue
             if not args.every or rep.added or rep.changed or rep.removed or rep.embedded or rep.errors:
                 print(f"{stamp} {rep}", flush=True)
+            for note in rep.notes if not args.every or rep.added or rep.changed else ():
+                print(f"{stamp} note: {note}", flush=True)
             for e in rep.errors:
                 print(f"{stamp} error: {e}", file=sys.stderr, flush=True)
             if not args.every:

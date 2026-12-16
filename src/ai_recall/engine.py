@@ -16,12 +16,14 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from .chunking import MAX_CHARS, chunk_text
+import json
+
+from .chunking import CHUNKER_VERSION, MAX_CHARS, chunk_text
 from .config import Config, ConfigError, load_config
 from .embedders import EmbedderError, make_embedder, to_blob
 from .search import MODES, Hit, VectorIndex, breadcrumb, common_terms, fts_query, fuse, iso, make_ref, parse_ref, query_terms, snippet
-from .sources import Document, make_source
-from .store import Store
+from .sources import Document, fingerprint, make_source
+from .store import Busy, Store
 from .times import parse_when
 
 
@@ -35,6 +37,7 @@ class SyncReport:
     embedded: int = 0
     missing_vectors: int = 0
     errors: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # what was left out on purpose, and why
     seconds: float = 0.0
 
     def __str__(self):
@@ -92,9 +95,23 @@ class Recall:
 
     # sync -----------------------------------------------------------------------------------------
 
-    def sync(self, only: list[str] | None = None, prune: bool = False, embed: bool = True) -> SyncReport:
+    def sync(self, only: list[str] | None = None, prune: bool = False, embed: bool = True, wait: float = 60.0) -> SyncReport:
+        """Bring the index up to date. A source that fails (a bad record, a locked database, a plugin's bug)
+        is an error in the report, and the others go on."""
         t0 = time.time()
         rep = SyncReport()
+        unknown = [n for n in only or () if n not in self.sources]
+        if unknown:
+            raise ValueError(f"unknown sources: {', '.join(unknown)}; known: {', '.join(self.sources) or 'none'}")
+        try:
+            with self.store.writer(wait):
+                self._sync(only, prune, embed, rep)
+        except Busy as e:
+            rep.errors.append(str(e))
+        rep.seconds = time.time() - t0
+        return rep
+
+    def _sync(self, only, prune, embed, rep) -> None:
         store = self.store
         if self.embedder.enabled and store.get_meta("embedder") != self.embedder.id:
             if store.get_meta("embedder") is not None:
@@ -110,9 +127,10 @@ class Recall:
                 continue
             try:
                 self._sync_source(name, src, rep)
-            except (ConfigError, OSError) as e:
-                rep.errors.append(f"{name}: {e}")
+            except Exception as e:
                 store.db.rollback()
+                known = isinstance(e, (ConfigError, OSError))
+                rep.errors.append(f"{name}: {e}" if known else f"{name}: {type(e).__name__}: {e}")
         if prune:
             for name in set(store.stats()) - set(self.sources):
                 rep.removed += store.delete_source(name)
@@ -121,21 +139,31 @@ class Recall:
         if embed and self.embedder.enabled:
             self._embed_missing(rep)
         rep.missing_vectors = store.count_missing_vectors(self.words_only) if self.embedder.enabled else 0
-        rep.seconds = time.time() - t0
-        return rep
+
+    def shape(self, name) -> str:
+        """What, besides the documents themselves, decides what a source's passages are: its settings, the
+        passage size and the chunker. When it changes, every document of the source is read again."""
+        settings = {k: v for k, v in self.sources[name].config.items() if k not in ("embed", "join", "weight")}
+        return fingerprint(json.dumps(settings, sort_keys=True, default=str), self.max_chars, CHUNKER_VERSION)
 
     def _sync_source(self, name, src, rep):
         store = self.store
         known = store.fingerprints(name)
+        shape = self.shape(name)
+        same_shape = store.get_meta(f"shape:{name}") == shape
         seen = set()
         changes = 0
         for key, fp in src.scan():
             seen.add(key)
-            if known.get(key) == fp:
+            if same_shape and known.get(key) == fp:
                 rep.unchanged += 1
                 continue
             doc = src.load(key)
             if doc is None:
+                # it can no longer be read as text (it turned binary, say): what it said must not stay searchable
+                seen.discard(key)
+                if key not in known:
+                    rep.notes.append(f"{name}: {key} left out (not text)")
                 continue
             chunks = chunk_text(doc.text, doc.kind, self.max_chars)
             hashes = [text_hash(embed_text(doc.title, c.heading, c.text)) for c in chunks]
@@ -154,6 +182,11 @@ class Recall:
             store.delete_docs(name, gone)
             rep.removed += len(gone)
             changes += len(gone)
+        for note in getattr(src, "notes", lambda: [])():
+            rep.notes.append(f"{name}: {note}")
+        if not seen:
+            rep.notes.append(f"{name}: no documents (check its path and patterns)")
+        store.set_meta(f"shape:{name}", shape)
         if changes:
             store.bump()
         store.commit()

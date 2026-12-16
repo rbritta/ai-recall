@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 MAX_CHARS = 1200
+CHUNKER_VERSION = 2  # a change in how text is cut makes every document be read again
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 

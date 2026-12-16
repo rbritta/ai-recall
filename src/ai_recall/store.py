@@ -11,9 +11,43 @@ One writer (sync) and any number of readers (search, the MCP server) can use the
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
+
+if os.name == "nt":
+    import msvcrt
+
+    def _try_lock(fh) -> bool:
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(fh) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fh) -> bool:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def _unlock(fh) -> None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+class Busy(Exception):
+    """Another sync holds the index."""
+
 
 SCHEMA_VERSION = 1
 
@@ -67,6 +101,24 @@ class Store:
 
     def close(self):
         self.db.close()
+
+    @contextmanager
+    def writer(self, wait: float = 60.0):
+        """One sync at a time per index, across processes: a second one waits up to `wait` seconds, then
+        raises Busy. (SQLite serializes single writes, not a sync's read-then-write of a document.)"""
+        fh = open(self.path.with_name(self.path.name + ".lock"), "a+b")
+        try:
+            deadline = time.monotonic() + wait
+            while not _try_lock(fh):
+                if time.monotonic() >= deadline:
+                    raise Busy(f"another sync is running on this index ({self.path.name}); try again when it ends")
+                time.sleep(0.2)
+            try:
+                yield
+            finally:
+                _unlock(fh)
+        finally:
+            fh.close()
 
     # meta -----------------------------------------------------------------------------------------
 

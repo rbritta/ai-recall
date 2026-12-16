@@ -141,3 +141,90 @@ def test_a_live_source_answering_garbage_sinks_nothing(tmp_path):
         assert [r_.get("id") for r_ in replies] == [1, 2, 3], "the server answered the search and the next call"
     finally:
         r.close()
+
+
+def recall_for(tmp_path, sources, **search):
+    return Recall(parse_config({"index": "i.db", "sources": sources, "search": search}, tmp_path), log=lambda m: None)
+
+
+def test_one_broken_source_does_not_stop_the_others(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "chat.db")
+    db.execute("CREATE TABLE messages(id, body)")
+    db.commit()
+    db.close()
+    write(tmp_path / "notes", {"a.md": "# A\n\nThe printer is on the second floor.\n"})
+    (tmp_path / "t.jsonl").write_text(
+        json.dumps({"id": 1, "text": "half an emoji \ud83d"}) + "\n", encoding="utf-8", errors="surrogatepass"
+    )
+    sources = [
+        {"name": "chat", "kind": "sqlite", "path": "chat.db", "query": "SELECT id, body AS text FROM message"},
+        {"name": "notes", "kind": "folder", "path": "notes"},
+        {"name": "t", "kind": "jsonl", "path": "t.jsonl"},
+    ]
+    r = recall_for(tmp_path, sources)
+    try:
+        rep = r.sync()
+        assert rep.added == 2, rep
+        assert len(rep.errors) == 1 and rep.errors[0].startswith("chat: OperationalError: no such table: message")
+        assert r.search("printer", mode="keyword")[0][0].ref == "notes:a.md#L1-L3"
+        assert "half an emoji" in r.open("t:1")["text"]
+    finally:
+        r.close()
+
+
+def test_a_second_sync_waits_for_the_first_or_says_so(tmp_path):
+    write(tmp_path / "notes", {"a.md": "# A\n\nhello\n"})
+    r = recall_for(tmp_path, [{"name": "notes", "kind": "folder", "path": "notes"}])
+    other = recall_for(tmp_path, [{"name": "notes", "kind": "folder", "path": "notes"}])
+    try:
+        with other.store.writer():
+            rep = r.sync(wait=0.3)
+            assert rep.errors == ["another sync is running on this index (i.db); try again when it ends"] and rep.added == 0
+        assert r.sync(wait=0.3).added == 1
+    finally:
+        r.close()
+        other.close()
+
+
+def test_text_that_is_no_longer_readable_leaves_the_index(tmp_path):
+    import os
+    import time
+
+    write(tmp_path / "notes", {"a.txt": "the wifi password is hunter2\n"})
+    r = recall_for(tmp_path, [{"name": "notes", "kind": "folder", "path": "notes", "include": ["*.txt"]}])
+    try:
+        r.sync()
+        p = tmp_path / "notes" / "a.txt"
+        p.write_bytes(b"\x00\x01binary now")
+        os.utime(p, (time.time() + 5,) * 2)
+        rep = r.sync()
+        assert rep.removed == 1
+        assert not r.search("hunter2", mode="keyword")[0]
+    finally:
+        r.close()
+
+
+def test_a_change_in_settings_or_in_a_records_time_is_indexed_again(tmp_path):
+    (tmp_path / "t.jsonl").write_text(
+        json.dumps({"id": 1, "text": "deploy notes", "created": "2026-11-02T10:00:00Z"}) + "\n", encoding="utf-8"
+    )
+    src = {"name": "t", "kind": "jsonl", "path": "t.jsonl"}
+    r = recall_for(tmp_path, [src])
+    r.sync()
+    assert r.open("t:1")["time"] is None
+    r.close()
+
+    r = recall_for(tmp_path, [dict(src, time="created")])
+    try:
+        rep = r.sync()
+        assert rep.changed == 1, "the new time mapping is applied without touching the file"
+        assert r.open("t:1")["time"] is not None
+        assert r.search("deploy", mode="keyword", since="2026-11-01")[0]
+        (tmp_path / "t.jsonl").write_text(
+            json.dumps({"id": 1, "text": "deploy notes", "created": "2026-11-20T10:00:00Z"}) + "\n", encoding="utf-8"
+        )
+        assert r.sync().changed == 1, "only the time changed, and that is a change"
+    finally:
+        r.close()
