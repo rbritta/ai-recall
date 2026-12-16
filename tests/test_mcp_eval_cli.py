@@ -41,6 +41,7 @@ def test_mcp_handshake_tools_and_calls(recall):
 
     srcs = rpc(s, "tools/call", {"name": "list_sources", "arguments": {}})["result"]
     assert "docs (folder): 4 documents" in srcs["content"][0]["text"]
+    assert srcs["structuredContent"]["sources"][0]["name"] == "docs" and "where" not in srcs["structuredContent"]["sources"][0]
 
     assert rpc(s, "nope")["error"]["code"] == -32601
     assert rpc(s, "tools/call", {"name": "nope"})["error"]["code"] == -32602

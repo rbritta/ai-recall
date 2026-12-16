@@ -85,8 +85,8 @@ SOURCES_TOOL = {
 TOOLS = [SEARCH_TOOL, OPEN_TOOL, SOURCES_TOOL]
 
 # Clients such as Claude Code hand the model the structured result, not the text: it carries what the model
-# can use (the ref to cite and to open), never the absolute path of a file on this machine.
-LOCAL_ONLY = ("uri",)
+# can use (the ref to cite and to open), never a path or an address on this machine.
+LOCAL_ONLY = ("uri", "where")
 
 
 def for_model(d: dict) -> dict:
@@ -208,7 +208,7 @@ class Server:
                 )
                 result = {"content": [{"type": "text", "text": text}]}
                 if self._structured():
-                    result["structuredContent"] = {"sources": rows}
+                    result["structuredContent"] = {"sources": [for_model(r) for r in rows]}
                 return result
         except (ValueError, NotFound) as e:
             return {"content": [{"type": "text", "text": str(e)}], "isError": True}
