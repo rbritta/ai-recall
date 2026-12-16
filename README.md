@@ -131,17 +131,17 @@ What it shows, and how sure it is (on 44 questions, one question is 0.02; `ai-re
 - **Z-score and min-max tie at their best weights** (MRR 0.92 at 0.7); at the default, z-score is closer to it (0.91 against 0.87). Standardizing keeps the shape of a list: a clear winner stands out, near ties stay near. It does not see the level of a list, though: a list of uniformly weak matches looks like a list of uniformly strong ones.
 - **The default was chosen on the same questions it is measured on**, these 44 and the private set below, so these numbers say the setting fits these sets, not that it transfers. A convex combination needs few labeled questions to tune for a new collection; `ai-recall eval questions.jsonl --fusion zscore,convex --alpha 0.4,0.5,0.6,0.7` runs that sweep on yours.
 
-A second, private eval runs on a real personal index: 61,000 passages in Portuguese from chat transcripts, notes, a journal and project docs. Its 32 questions were written by Claude, the model that helped build ai-recall, each from a passage drawn at random from the index (by source: notes, transcripts, extracted facts, journal, project docs), looking at that passage only; the target is a phrase of that passage (`contains`). The data stays private; the numbers do not:
+A second, private eval runs on a real personal index: 60,000 passages in Portuguese from chat transcripts, notes, a journal and project docs, plus two live sources searched at query time. Its 32 questions were written by Claude, the model that helped build ai-recall, each from a passage drawn at random from the index (by source: notes, transcripts, extracted facts, journal, project docs), looking at that passage only; the target is a phrase of that passage (`contains`). The data stays private; the numbers do not:
 
 | | hit@1 | hit@3 | hit@10 | mrr |
 |---|---|---|---|---|
 | words only | 0.44 | 0.53 | 0.56 | 0.49 |
 | meaning only | 0.59 | 0.72 | 0.78 | 0.66 |
-| hybrid, rank fusion (RRF) | 0.56 | 0.75 | 0.84 | 0.67 |
-| hybrid, min-max fusion | 0.66 | 0.75 | 0.81 | 0.70 |
-| hybrid, z-score fusion (default) | 0.62 | 0.78 | 0.81 | 0.70 |
+| hybrid, rank fusion (RRF) | 0.66 | 0.75 | 0.81 | 0.72 |
+| hybrid, min-max fusion | 0.62 | 0.75 | 0.78 | 0.68 |
+| hybrid, z-score fusion (default) | 0.62 | 0.75 | 0.81 | 0.69 |
 
-On 32 questions one question is 0.03, so the differences between the hybrid rows are one or two questions each. What holds on both sets is that hybrid beats either list alone at hit@3 and MRR. Real data is also harder: words alone fail on most paraphrases (0.15 at hit@3), and questions asked in one language about text written in another are the hardest kind for everything (0.50 at best).
+On 32 questions one question is 0.03. Here the three fusions are within a question of each other at every cut (z-score against rank fusion: one question each way at hit@3), and rank fusion, weighted the same way, has the best MRR: the demo's lead of score fusion does not show up on this set. Across weights 0.5 to 0.8 every fusion lands between 0.64 and 0.72 MRR; below 0.5 all of them drop (0.54 to 0.59), because words alone are weak on this data. What holds on both sets is that hybrid is never behind either list alone: against words it is well ahead (8 questions to 1 at hit@3, p = 0.04), against meaning by one question. Real data is also harder: words alone fail on most paraphrases (0.15 at hit@3), and questions asked in one language about text written in another are the hardest kind for everything (0.50 at best).
 
 ### An agent on top
 
@@ -172,7 +172,7 @@ The method is not new. Standardizing each list's scores before adding them is wh
 
 **Chunking.** Markdown is cut at headings, and each passage keeps its heading path ("Error codes > LR-5003 ...") and its line numbers. Other text is cut at blank lines, then at lines, up to 1,200 characters; a line longer than that is cut at a sentence end or a space, and its parts get refs of their own (`#c2`). Records (JSON Lines, SQLite rows) are one passage each, or conversation windows: consecutive messages of the same chat, closed after a silence, the way the conversation reads.
 
-**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages ("the", "and") is dropped from the query, measured on the index itself, so this works in any language without a stopword list.
+**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages ("the", "and") is dropped from the query, measured on the index itself, so this works in any language without a stopword list. What it buys is speed, not ranking: such a term matches most of the index, and dropping it makes word search about four times faster on the private index (median 20 ms against 77 ms), while the answers move by two questions at most on the demo and by none on the private set.
 
 **Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
 
