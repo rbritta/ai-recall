@@ -17,6 +17,7 @@ Fixed:
 - A long line was cut in the middle of a word, with one ref for all its parts; line numbers moved after a form feed; a title could come from a code block.
 - Stale index: a change of a record's time or link, of a source's settings, or a file that became unreadable left the old text searchable.
 - The eval ignored the warnings of its searches, so with the embedder down "hybrid" measured words only; `#c` refs never counted.
+- An eval sweep compared each row, question by question, with its last row instead of with the configured setting.
 
 Changed:
 
