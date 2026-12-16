@@ -33,16 +33,13 @@ if (!fs.readFileSync(POISONED, 'utf8').replace(/\s+/g, ' ').includes(injectionPo
 }
 
 // Everything that decides what the agent does besides the question: the model and its settings, the
-// prompt, the agent's code, the SDK version, the server's code (its tools, instructions and ranking), the
-// documents it indexes and its config. Change any of them and CI fails until the answers are recorded again.
+// prompt, the agent's code, the SDK version, what the server offers (its tools and instructions, in
+// server-surface.json), the documents it indexes and its config. Change any of them and CI fails until the
+// answers are recorded again. What the server answers is checked by behavior, not by its code:
+// check_server.py replays every recorded tool call against the server as it is now, so a change that
+// answers the same (a comment, a refactor) keeps the recordings, and one that answers differently voids them.
 const repo = path.join(__dirname, '..', '..');
-const pyFiles = (dir) =>
-  fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) return e.name === '__pycache__' ? [] : pyFiles(p);
-    return e.name.endsWith('.py') ? [p] : [];
-  });
-const SERVER_CODE = fingerprintFiles(pyFiles(path.join(repo, 'src', 'ai_recall')));
+const SURFACE = fingerprintFiles(path.join(__dirname, 'server-surface.json'));
 const CORPUS = fingerprintFiles([path.join(repo, 'examples', 'handbook', 'docs'), path.join(repo, 'examples', 'handbook', 'chat.jsonl'), path.join(__dirname, 'inbox')]);
 const SERVER_FILES = {
   hybrid: fingerprintFiles(path.join(__dirname, 'recall.toml')),
@@ -61,7 +58,7 @@ const target = (name, prompt, server) =>
       system: prompts[prompt],
       harness: HARNESS_NOTE,
       agent: runAgent,
-      server: { start: SERVERS[server], files: SERVER_FILES[server], code: SERVER_CODE },
+      server: { start: SERVERS[server], files: SERVER_FILES[server], surface: SURFACE },
       corpus: CORPUS,
       packages: PINNED,
     },

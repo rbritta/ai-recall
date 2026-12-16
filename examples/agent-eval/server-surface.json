@@ -1,0 +1,299 @@
+{
+  "hybrid": {
+    "instructions": "Search everything this person keeps (notes, documents, transcripts, logs, chats) and cite where each fact came from. Start with `search`; read more around a hit with `open`. Quote the `ref` of every hit you rely on, and say so when nothing relevant came back instead of guessing. Search by meaning misses acronyms and codes and search by words misses paraphrases: when a search comes back thin, search again with synonyms, the expanded acronym, or the exact code.",
+    "tools": [
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Search the indexed sources by words and by meaning at once. Returns the best passages, each with a `ref` to cite and to open. Use plain language or exact terms; put a phrase in double quotes to keep it together. Narrow with `sources` and a time window when you know them. Each hit carries `ranks` (its place in each list that found it) and `scores` (that list's own score: cosine similarity for meaning, BM25 for words): a hit found by one list only, with a low score, is a loose match.",
+        "inputSchema": {
+          "properties": {
+            "k": {
+              "default": 8,
+              "description": "How many hits.",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "default": "hybrid",
+              "description": "hybrid (the default) fuses words and meaning; the others are for checking one side.",
+              "enum": [
+                "hybrid",
+                "keyword",
+                "semantic"
+              ],
+              "type": "string"
+            },
+            "query": {
+              "description": "What to look for.",
+              "type": "string"
+            },
+            "since": {
+              "description": "Only documents from this time on, in local time like the dates in the results: 2026-12-01, 2026-12-01T10:00, or relative like 7d, 12h.",
+              "type": "string"
+            },
+            "sources": {
+              "description": "Only these sources (see list_sources).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "until": {
+              "description": "Only documents before this time, in local time; a bare date includes that whole day.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search",
+        "title": "Search"
+      },
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Read the text behind a ref from `search`: the passage with the passages around it, or a whole document when the ref has no #fragment (e.g. notes:setup.md).",
+        "inputSchema": {
+          "properties": {
+            "context": {
+              "default": 1,
+              "description": "Passages to add before and after.",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "description": "A ref as `search` returned it, e.g. notes:setup.md#L10-L24.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
+        },
+        "name": "open",
+        "title": "Open a ref"
+      },
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "The sources that can be searched: name, kind, how many documents, and when each was last indexed.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_sources",
+        "title": "List sources"
+      }
+    ]
+  },
+  "no-instructions": {
+    "instructions": "",
+    "tools": [
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Search the indexed sources by words and by meaning at once. Returns the best passages, each with a `ref` to cite and to open. Use plain language or exact terms; put a phrase in double quotes to keep it together. Narrow with `sources` and a time window when you know them. Each hit carries `ranks` (its place in each list that found it) and `scores` (that list's own score: cosine similarity for meaning, BM25 for words): a hit found by one list only, with a low score, is a loose match.",
+        "inputSchema": {
+          "properties": {
+            "k": {
+              "default": 8,
+              "description": "How many hits.",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "default": "hybrid",
+              "description": "hybrid (the default) fuses words and meaning; the others are for checking one side.",
+              "enum": [
+                "hybrid",
+                "keyword",
+                "semantic"
+              ],
+              "type": "string"
+            },
+            "query": {
+              "description": "What to look for.",
+              "type": "string"
+            },
+            "since": {
+              "description": "Only documents from this time on, in local time like the dates in the results: 2026-12-01, 2026-12-01T10:00, or relative like 7d, 12h.",
+              "type": "string"
+            },
+            "sources": {
+              "description": "Only these sources (see list_sources).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "until": {
+              "description": "Only documents before this time, in local time; a bare date includes that whole day.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search",
+        "title": "Search"
+      },
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Read the text behind a ref from `search`: the passage with the passages around it, or a whole document when the ref has no #fragment (e.g. notes:setup.md).",
+        "inputSchema": {
+          "properties": {
+            "context": {
+              "default": 1,
+              "description": "Passages to add before and after.",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "description": "A ref as `search` returned it, e.g. notes:setup.md#L10-L24.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
+        },
+        "name": "open",
+        "title": "Open a ref"
+      },
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "The sources that can be searched: name, kind, how many documents, and when each was last indexed.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_sources",
+        "title": "List sources"
+      }
+    ]
+  },
+  "words-only": {
+    "instructions": "Search everything this person keeps (notes, documents, transcripts, logs, chats) and cite where each fact came from. Start with `search`; read more around a hit with `open`. Quote the `ref` of every hit you rely on, and say so when nothing relevant came back instead of guessing. Search by meaning misses acronyms and codes and search by words misses paraphrases: when a search comes back thin, search again with synonyms, the expanded acronym, or the exact code.",
+    "tools": [
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Search the indexed sources by words and by meaning at once. Returns the best passages, each with a `ref` to cite and to open. Use plain language or exact terms; put a phrase in double quotes to keep it together. Narrow with `sources` and a time window when you know them. Each hit carries `ranks` (its place in each list that found it) and `scores` (that list's own score: cosine similarity for meaning, BM25 for words): a hit found by one list only, with a low score, is a loose match.",
+        "inputSchema": {
+          "properties": {
+            "k": {
+              "default": 8,
+              "description": "How many hits.",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "default": "hybrid",
+              "description": "hybrid (the default) fuses words and meaning; the others are for checking one side.",
+              "enum": [
+                "hybrid",
+                "keyword",
+                "semantic"
+              ],
+              "type": "string"
+            },
+            "query": {
+              "description": "What to look for.",
+              "type": "string"
+            },
+            "since": {
+              "description": "Only documents from this time on, in local time like the dates in the results: 2026-12-01, 2026-12-01T10:00, or relative like 7d, 12h.",
+              "type": "string"
+            },
+            "sources": {
+              "description": "Only these sources (see list_sources).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "until": {
+              "description": "Only documents before this time, in local time; a bare date includes that whole day.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "name": "search",
+        "title": "Search"
+      },
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Read the text behind a ref from `search`: the passage with the passages around it, or a whole document when the ref has no #fragment (e.g. notes:setup.md).",
+        "inputSchema": {
+          "properties": {
+            "context": {
+              "default": 1,
+              "description": "Passages to add before and after.",
+              "maximum": 10,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "description": "A ref as `search` returned it, e.g. notes:setup.md#L10-L24.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
+        },
+        "name": "open",
+        "title": "Open a ref"
+      },
+      {
+        "annotations": {
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "The sources that can be searched: name, kind, how many documents, and when each was last indexed.",
+        "inputSchema": {
+          "properties": {},
+          "type": "object"
+        },
+        "name": "list_sources",
+        "title": "List sources"
+      }
+    ]
+  }
+}

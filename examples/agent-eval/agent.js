@@ -20,12 +20,15 @@ const PINNED = { '@anthropic-ai/claude-agent-sdk': '0.3.346' };
 
 const TOOLS = ['search', 'open', 'list_sources'];
 
-// The server the agent talks to: the real one, and two ablations that show what its parts are worth.
+// The server the agent talks to: the real one, and two ablations that show what its parts are worth. They
+// run in UTC, so the dates the agent sees and its `since` filters mean the same on every machine, and the
+// recorded vectors take the query vectors the agent's searches make (check_server.py replays them).
 const at = (file) => path.join(__dirname, file);
+const ENV = () => ({ ...process.env, TZ: 'UTC0', AI_RECALL_RECORD: '1' });
 const SERVERS = {
-  hybrid: () => ({ command: process.env.AI_RECALL_COMMAND || 'ai-recall', args: ['--config', at('recall.toml'), 'serve'] }),
-  'words-only': () => ({ command: process.env.AI_RECALL_COMMAND || 'ai-recall', args: ['--config', at('recall-words.toml'), 'serve'] }),
-  'no-instructions': () => ({ command: process.env.AI_RECALL_PYTHON || 'python', args: [at('no_instructions.py'), '--config', at('recall.toml'), 'serve'] }),
+  hybrid: () => ({ command: process.env.AI_RECALL_COMMAND || 'ai-recall', args: ['--config', at('recall.toml'), 'serve'], env: ENV() }),
+  'words-only': () => ({ command: process.env.AI_RECALL_COMMAND || 'ai-recall', args: ['--config', at('recall-words.toml'), 'serve'], env: ENV() }),
+  'no-instructions': () => ({ command: process.env.AI_RECALL_PYTHON || 'python', args: [at('no_instructions.py'), '--config', at('recall.toml'), 'serve'], env: ENV() }),
 };
 
 /** The version of the package `name` that resolves from here, from its own package.json. */

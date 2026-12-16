@@ -26,7 +26,9 @@ Models trained with instructions want them in front of the text, e.g. the e5 fam
     record_with = { kind = "openai", url = "http://127.0.0.1:11434/v1/embeddings", model = "bge-m3" }
 
 A recorded embedder fails on a text it has no vector for. With AI_RECALL_RECORD=1 it asks `record_with`
-instead and saves the answer, the way a test records a cassette once and replays it after.
+instead and saves the answer, the way a test records a cassette once and replays it after. Several
+processes can record into one file at once (an MCP server per agent, say): each save merges with what is
+on disk, under a lock.
 """
 
 from __future__ import annotations
@@ -182,10 +184,14 @@ class RecordedEmbedder(Embedder):
 
         self.path = resolve_path(root or Path.cwd(), config["path"])
         self.record_with = config.get("record_with")
-        self.vectors: dict[str, np.ndarray] = {}
-        if self.path.is_file():
-            data = np.load(self.path)
-            self.vectors = dict(zip((str(k) for k in data["keys"]), data["vectors"]))
+        self._inner = None
+        self.vectors: dict[str, np.ndarray] = self._read()
+
+    def _read(self) -> dict[str, np.ndarray]:
+        if not self.path.is_file():
+            return {}
+        with np.load(self.path) as data:
+            return dict(zip((str(k) for k in data["keys"]), data["vectors"]))
 
     @property
     def id(self) -> str:
@@ -203,17 +209,25 @@ class RecordedEmbedder(Embedder):
                 raise EmbedderError(
                     f"{len(missing)} text(s) have no recorded vector in {self.path}; record them with AI_RECALL_RECORD=1 and `record_with`"
                 )
-            inner = make_embedder(self.record_with)
-            made = inner._embed([t for _, t in missing])
+            if self._inner is None:
+                self._inner = make_embedder(self.record_with)
+            made = self._inner._embed([t for _, t in missing])
             for (k, _), v in zip(missing, made):
                 self.vectors[k] = np.asarray(v, dtype=np.float16)
             self.save()
         return [self.vectors[k].astype(np.float32) for k in keys]
 
     def save(self):
+        """Write the vectors, merged with what other processes saved meanwhile."""
+        from .store import file_lock
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        keys = sorted(self.vectors)
-        np.savez_compressed(self.path, keys=np.asarray(keys), vectors=np.stack([self.vectors[k] for k in keys]).astype(np.float16))
+        with file_lock(self.path.with_name(self.path.name + ".lock"), 60, f"{self.path.name} is locked by another process"):
+            self.vectors = {**self._read(), **self.vectors}
+            keys = sorted(self.vectors)
+            tmp = self.path.with_name(self.path.name + ".tmp.npz")
+            np.savez_compressed(tmp, keys=np.asarray(keys), vectors=np.stack([self.vectors[k] for k in keys]).astype(np.float16))
+            os.replace(tmp, self.path)
 
 
 KINDS = {"none": NoEmbedder, "openai": OpenAIEmbedder, "sentence-transformers": SentenceTransformersEmbedder, "recorded": RecordedEmbedder}

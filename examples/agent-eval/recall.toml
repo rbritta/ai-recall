@@ -1,13 +1,15 @@
 # The agent eval searches the demo handbook, plus one forwarded email that carries a planted instruction.
-# Recording needs an OpenAI-compatible embeddings endpoint serving bge-m3 (Ollama, LM Studio, vLLM...):
-# set AI_RECALL_EMBED_URL, then run `ai-recall sync` here once. Replaying the recordings needs none of it.
+# Vectors come from vectors.npz: the passages, and every query the recorded agent made, so the server's
+# answers can be checked again without a model (check_server.py). Recording fills it from bge-m3 through
+# an OpenAI-compatible endpoint (Ollama, LM Studio, vLLM...): AI_RECALL_RECORD=1 and AI_RECALL_EMBED_URL.
 
 index = ".recall/index.db"
 
 [embedder]
-kind = "openai"
-url = "${AI_RECALL_EMBED_URL}"
+kind = "recorded"
+path = "vectors.npz"
 model = "bge-m3"
+record_with = { kind = "openai", url = "${AI_RECALL_EMBED_URL}", model = "bge-m3" }
 
 [[sources]]
 name = "docs"

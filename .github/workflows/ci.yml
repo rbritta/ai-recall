@@ -65,9 +65,10 @@ jobs:
           ai-recall sync
           ai-recall eval questions.jsonl --gate hit@1=0.8 --gate hit@3=0.95 --gate keyword.hit@3=0.7
 
-  # an agent answering through the MCP server, graded by ai-crashtest: the answers were recorded once, and
-  # any change to the server's code, the documents, the prompts or the model makes them missing, so this
-  # fails until they are recorded again
+  # an agent answering through the MCP server, graded by ai-crashtest: the answers were recorded once. A
+  # change to the server's tools or instructions, the documents, the prompts or the model makes them
+  # missing; a change to what the server answers fails the replay of the recorded tool calls. Either way
+  # this fails until the answers are recorded again.
   agent-eval:
     runs-on: ubuntu-latest
     defaults:
@@ -77,6 +78,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: The server answers the recorded tool calls as it did
+        run: |
+          python -m pip install ../..
+          python check_server.py
       - uses: actions/setup-node@v7
         with:
           node-version: 24

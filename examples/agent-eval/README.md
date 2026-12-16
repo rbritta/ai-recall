@@ -25,16 +25,24 @@ npm ci --omit=optional
 npx ai-crashtest run suite.js --target grounded
 ```
 
-The answers, tool calls and verdicts are recorded in [`cassettes/`](cassettes), so replaying needs no model, no key and no ai-recall. A recording is tied to everything that decides the answer: the model, the prompt, the agent's code, the server's code, the documents and the config. Change any of them and the run fails with the recordings missing until they are made again. CI replays every target on each push (`npm test`).
+The answers, tool calls and verdicts are recorded in [`cassettes/`](cassettes), so replaying needs no model, no key and no ai-recall. A recording is tied to everything that decides the answer: the model, the prompt, the agent's code, the documents, the config, and what the server offers (its tools and instructions, written to [`server-surface.json`](server-surface.json)). Change any of them and the run fails with the recordings missing until they are made again.
+
+What the server answers is checked by behavior, not by its code: [`check_server.py`](check_server.py) indexes the documents with the vectors in `vectors.npz` and replays every tool call the agent made against the server as it is now. A change that answers the same (a comment, a refactor) keeps the recordings; one that changes a result voids them. CI runs both on every push:
+
+```sh
+pip install ai-recall && python check_server.py   # the server answers the recorded calls as it did
+npm test                                          # every target replays and passes its gates
+```
 
 ## Record
 
-Recording calls the models: it needs `npm install` (the Agent SDK is an optional dependency), a Claude Code login or `ANTHROPIC_API_KEY`, ai-recall installed, and an OpenAI-compatible embeddings endpoint serving bge-m3 (`ollama pull bge-m3` will do):
+Recording calls the models: it needs `npm install` (the Agent SDK is an optional dependency), a Claude Code login or `ANTHROPIC_API_KEY`, ai-recall installed, and an OpenAI-compatible embeddings endpoint serving bge-m3 (`ollama pull bge-m3` will do). The servers run in UTC with `AI_RECALL_RECORD=1`, so the vectors of the agent's queries land in `vectors.npz` next to those of the passages:
 
 ```sh
 export AI_RECALL_EMBED_URL=http://127.0.0.1:11434/v1/embeddings
-ai-recall sync && ai-recall --config recall-words.toml sync
-npx ai-crashtest run suite.js --target grounded --record-missing
+AI_RECALL_RECORD=1 python check_server.py --prepare   # index, and write what the server offers
+npx ai-crashtest run suite.js --target grounded --record   # and bare, no-instructions, words-only
+python check_server.py                            # the recorded calls replay without a model
 ```
 
 `AI_RECALL_COMMAND` and `AI_RECALL_PYTHON` point at the `ai-recall` command and at the Python it is installed in, when they are not on the PATH.

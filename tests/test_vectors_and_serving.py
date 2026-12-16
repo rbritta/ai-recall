@@ -426,3 +426,30 @@ def test_eval_without_an_embedder_and_only_semantic_says_so(tmp_path, capsys):
     assert main(["eval", str(tmp_path / "q.jsonl"), "--config", str(tmp_path / "recall.toml"), "--gate", "mrr"]) == 2
     with pytest.raises(SystemExit):
         main(["open", "docs:x", "--config", str(tmp_path / "recall.toml"), "--context", "-1"])
+
+
+def test_two_processes_recording_into_one_file_keep_both(tmp_path, stub, monkeypatch):
+    s = stub(lambda path, body: {"data": [{"index": i, "embedding": [1.0, float(len(t))]} for i, t in enumerate(body["input"])]})
+    monkeypatch.setenv("AI_RECALL_RECORD", "1")
+    config = {
+        "kind": "recorded",
+        "path": "v.npz",
+        "model": "m",
+        "record_with": {"kind": "openai", "url": s.url + "/v1/embeddings", "model": "m"},
+    }
+    a, b = make_embedder(config, tmp_path), make_embedder(config, tmp_path)  # both read the file before either wrote
+    a.embed(["first text"])
+    b.embed(["second, longer text"])
+    monkeypatch.delenv("AI_RECALL_RECORD")
+    replay = make_embedder(config, tmp_path)
+    assert replay.embed(["first text", "second, longer text"]).shape == (2, 2), "neither save dropped the other's vector"
+
+
+def test_vectors_kept_as_float16_rank_like_float32(tmp_path):
+    full = make_recall(tmp_path / "a", DOCS)
+    half = make_recall(tmp_path / "b", DOCS, search={"vectors": "float16"})
+    for r in (full, half):
+        r.sync()
+    for q in ("automobile", "physician", "rotate the passwords", "drizzle"):
+        assert [h.ref for h in full.search(q, mode="semantic")[0]] == [h.ref for h in half.search(q, mode="semantic")[0]]
+    assert [h.ref for h in half.search("automobile", mode="semantic", sources=["docs"], since="1d")[0]]

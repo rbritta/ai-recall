@@ -24,6 +24,7 @@ if os.name == "nt":
 
     def _try_lock(fh) -> bool:
         try:
+            fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
             return True
         except OSError:
@@ -45,6 +46,25 @@ else:
 
     def _unlock(fh) -> None:
         fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextmanager
+def file_lock(path: Path, wait: float, busy: str):
+    """Hold an exclusive lock on `path` (made if missing) across processes; wait up to `wait` seconds for
+    it, then raise Busy(`busy`)."""
+    fh = open(path, "a+b")
+    try:
+        deadline = time.monotonic() + wait
+        while not _try_lock(fh):
+            if time.monotonic() >= deadline:
+                raise Busy(busy)
+            time.sleep(0.2)
+        try:
+            yield
+        finally:
+            _unlock(fh)
+    finally:
+        fh.close()
 
 
 class Busy(Exception):
@@ -141,19 +161,9 @@ class Store:
     def writer(self, wait: float = 60.0):
         """One sync at a time per index, across processes: a second one waits up to `wait` seconds, then
         raises Busy. (SQLite serializes single writes, not a sync's read-then-write of a document.)"""
-        fh = open(self.path.with_name(self.path.name + ".lock"), "a+b")
-        try:
-            deadline = time.monotonic() + wait
-            while not _try_lock(fh):
-                if time.monotonic() >= deadline:
-                    raise Busy(f"another sync is running on this index ({self.path.name}); try again when it ends")
-                time.sleep(0.2)
-            try:
-                yield
-            finally:
-                _unlock(fh)
-        finally:
-            fh.close()
+        busy = f"another sync is running on this index ({self.path.name}); try again when it ends"
+        with file_lock(self.path.with_name(self.path.name + ".lock"), wait, busy):
+            yield
 
     # meta -----------------------------------------------------------------------------------------
 

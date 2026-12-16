@@ -10,3 +10,6 @@ dist/
 coverage.xml
 .ruff_cache/
 .local/
+# locks and partial writes of an index or a recorded vectors file
+*.lock
+*.tmp.npz
