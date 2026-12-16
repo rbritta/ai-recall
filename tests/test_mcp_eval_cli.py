@@ -28,9 +28,13 @@ def test_mcp_handshake_tools_and_calls(recall):
     assert "[docs:security.md#L8-L10]" in res["content"][0]["text"]
     assert res["structuredContent"]["results"][0]["ref"] == "docs:security.md#L8-L10"
     assert "text" not in res["structuredContent"]["results"][0]
+    # the model reads the structured result in some clients: no path of this machine goes in it
+    assert "file:" not in json.dumps(res["structuredContent"])
+    assert "uri" not in res["structuredContent"]["results"][0]
 
     opened = rpc(s, "tools/call", {"name": "open", "arguments": {"ref": "docs:security.md#L8-L10", "context": 0}})["result"]
     assert "Error E4012" in opened["content"][0]["text"]
+    assert "uri" not in opened["structuredContent"] and opened["structuredContent"]["ref"].startswith("docs:security.md")
 
     bad = rpc(s, "tools/call", {"name": "open", "arguments": {"ref": "docs:nope.md"}})["result"]
     assert bad["isError"] and "not in the index" in bad["content"][0]["text"]

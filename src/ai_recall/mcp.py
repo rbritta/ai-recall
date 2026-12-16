@@ -84,6 +84,14 @@ SOURCES_TOOL = {
 
 TOOLS = [SEARCH_TOOL, OPEN_TOOL, SOURCES_TOOL]
 
+# Clients such as Claude Code hand the model the structured result, not the text: it carries what the model
+# can use (the ref to cite and to open), never the absolute path of a file on this machine.
+LOCAL_ONLY = ("uri",)
+
+
+def for_model(d: dict) -> dict:
+    return {k: v for k, v in d.items() if k not in LOCAL_ONLY}
+
 
 def format_hits(hits, warnings) -> str:
     if not hits:
@@ -180,13 +188,13 @@ class Server:
                 )
                 result = {"content": [{"type": "text", "text": format_hits(hits, warnings)}]}
                 if self._structured():
-                    result["structuredContent"] = {"results": [h.to_dict(with_text=False) for h in hits], "warnings": warnings}
+                    result["structuredContent"] = {"results": [for_model(h.to_dict(with_text=False)) for h in hits], "warnings": warnings}
                 return result
             if name == "open":
                 doc = self.recall.open(args.get("ref", ""), context=max(0, min(int(args.get("context", 1)), 10)))
                 result = {"content": [{"type": "text", "text": format_open(doc)}]}
                 if self._structured():
-                    result["structuredContent"] = doc
+                    result["structuredContent"] = for_model(doc)
                 return result
             if name == "list_sources":
                 rows = self.recall.list_sources()
