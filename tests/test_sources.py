@@ -201,6 +201,11 @@ def test_a_source_can_be_searched_by_words_only(tmp_path):
     assert r.store.count_missing_vectors() > 0, "the log passages have none, and nothing waits for them"
     assert {h.source for h in r.search("keys", mode="semantic")[0]} == {"docs"}
     assert "logs" in {h.source for h in r.search("rotate keys", mode="keyword")[0]}
+    # vectors made before the source became words-only stay out of the search by meaning
+    before = make_recall(tmp_path, [{"name": "logs", "kind": "folder", "path": "data", "include": ["*.md"]}])
+    before.sync()
+    before.close()
+    assert {h.source for h in r.search("keys", mode="semantic")[0]} == {"docs"}
     with pytest.raises(ConfigError, match="embed"):
         make_recall(tmp_path / "bad", [{"name": "logs", "kind": "folder", "path": "data", "embed": "no"}])
 

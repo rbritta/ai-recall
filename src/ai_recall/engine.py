@@ -223,7 +223,9 @@ class Recall:
             match = fts_query(query, common_terms(terms, counts, total, self.common_share))
             if match:
                 lists["keyword"] = [(("c", cid), -bm25) for cid, bm25 in self.store.keyword(match, pool, indexed, t_since, t_until)]
-        if indexed and mode in ("semantic", "hybrid"):
+        # a words-only source is left out even when its passages have vectors (from before it was words-only)
+        by_meaning = [n for n in indexed if n not in self.words_only]
+        if by_meaning and mode in ("semantic", "hybrid"):
             if not self.embedder.enabled:
                 if mode == "semantic":
                     raise ValueError("search by meaning needs an embedder: set [embedder] in the config")
@@ -231,7 +233,7 @@ class Recall:
                 try:
                     q = self.embedder.embed([query], query=True)[0]
                     self.vectors.ensure(self.store)
-                    lists["semantic"] = [(("c", cid), cos) for cid, cos in self.vectors.search(q, pool, indexed, t_since, t_until)]
+                    lists["semantic"] = [(("c", cid), cos) for cid, cos in self.vectors.search(q, pool, by_meaning, t_since, t_until)]
                 except EmbedderError as e:
                     if mode == "semantic":
                         raise
