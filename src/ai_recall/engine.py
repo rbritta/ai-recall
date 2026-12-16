@@ -194,7 +194,7 @@ class Recall:
             done += len(rows)
             rep.embedded += len(rows)
             if total > 500:
-                self.log(f"embedded {done}/{total}")
+                self.log(f"embedded {done}/{max(total, done)}")  # another writer can add texts meanwhile
 
     # search ---------------------------------------------------------------------------------------
 
