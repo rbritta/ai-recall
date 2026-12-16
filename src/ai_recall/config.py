@@ -19,16 +19,40 @@ KNOWN_KINDS = ("folder", "jsonl", "sqlite", "http", "python")
 
 # The keys each table takes. A key outside them is a typo (`exlude` would index what was meant to stay
 # out), so it is refused with the closest known key. A python plugin reads keys of its own: not checked.
-SOURCE_KEYS = {"name", "kind", "embed", "join", "weight"}
+INDEXED_KEYS = {"name", "kind", "embed"}  # `embed = false`: searched by words only
+LIVE_KEYS = {"name", "kind", "join", "weight"}  # how a live source's list meets ours
 RECORD_KEYS = {"path", "text", "id", "title", "time", "uri", "window"}
 KIND_KEYS = {
-    "folder": ({"path"}, {"include", "exclude", "max_bytes", "max_age_days"}),
-    "jsonl": ({"path"}, RECORD_KEYS),
-    "sqlite": ({"path", "query"}, RECORD_KEYS),
-    "http": ({"url"}, {"open_url", "headers", "timeout", "max_bytes"}),
+    "folder": ({"path"}, INDEXED_KEYS | {"include", "exclude", "max_bytes", "max_age_days", "uri"}),
+    "jsonl": ({"path"}, INDEXED_KEYS | RECORD_KEYS),
+    "sqlite": ({"path", "query"}, INDEXED_KEYS | RECORD_KEYS),
+    "http": ({"url"}, LIVE_KEYS | {"open_url", "headers", "timeout", "max_bytes"}),
     "python": ({"module"}, None),
 }
 WINDOW_KEYS = {"group", "gap", "max_records", "max_chars"}
+# what each value must be, for the keys every kind shares the meaning of
+TEXT, FLAG, PATTERNS, TABLE = "text", "flag", "patterns", "table"
+SOURCE_VALUES = {
+    "embed": FLAG,
+    "join": ("keyword", "semantic"),
+    "weight": (float, 0.0, 10.0),
+    **{k: TEXT for k in ("path", "query", "url", "open_url", "module", "text", "id", "title", "time", "uri")},
+    "include": PATTERNS,
+    "exclude": PATTERNS,
+    "max_bytes": (int, 1, 10**12),
+    "max_age_days": (float, 0.001, 10**6),
+    "timeout": (float, 0.001, 3600.0),
+    "headers": TABLE,
+    "window": TABLE,
+}
+WINDOW_VALUES = {"group": TEXT, "gap": (float, 0.0, 10**9), "max_records": (int, 1, 10**6), "max_chars": (int, 1, 10**7)}
+EMBEDDER_VALUES = {
+    "batch": (int, 1, 100000),
+    "timeout": (float, 0.001, 3600.0),
+    "query_timeout": (float, 0.001, 3600.0),
+    "record_with": TABLE,
+    **{k: TEXT for k in ("url", "model", "api_key_env", "device", "path", "query_prefix", "passage_prefix")},
+}
 EMBEDDER_KEYS = {
     "none": set(),
     "openai": {"url", "model", "api_key_env", "timeout", "query_timeout"},
@@ -38,9 +62,9 @@ EMBEDDER_KEYS = {
 EMBEDDER_COMMON = {"kind", "query_prefix", "passage_prefix", "batch"}
 # key: (type, low, high, what it means), low and high inclusive
 SEARCH_KEYS = {
-    "alpha": (float, 0.0, 1.0, "the weight of search by meaning, from 0 to 1"),
+    "alpha": (float, 0.0, 1.0, "the weight of search by meaning"),
     "fusion": (str, None, None, 'one of "zscore", "convex" or "rrf"'),
-    "rrf_k": (float, 1.0, 1000.0, "the rank fusion constant, 1 or more"),
+    "rrf_k": (float, 1.0, 1000.0, "the rank fusion constant"),
     "per_doc": (int, 0, 1000, "passages of one document before the others, 0 for no limit"),
     "pool": (int, 1, 10000, "candidates taken from each list before fusing"),
     "common_share": (float, 0.0, 1.0, "the share of passages above which a word is too common to require"),
@@ -76,6 +100,9 @@ def resolve_path(root: Path, value: str | os.PathLike) -> Path:
     """`value` with ~ and $VARS expanded, relative to `root` when it is not absolute."""
     if any(c < " " for c in str(value)):  # "C:\notes" in double quotes: TOML read \n as a line break
         raise ConfigError(f"the path {value!r} has a control character" + WINDOWS_PATH)
+    unset = [a or b for a, b in VARIABLE.findall(str(value)) if (a or b) not in os.environ]
+    if unset:
+        raise ConfigError(f"the path {value!r} uses ${unset[0]}, which is not set")
     p = Path(os.path.expandvars(str(value))).expanduser()
     return p if p.is_absolute() else (Path(root) / p)
 
@@ -112,6 +139,7 @@ def load_config(path: str | os.PathLike | None = None, cwd: str | os.PathLike | 
     return parse_config(data, p.parent, p)
 
 
+VARIABLE = re.compile(r"\$\{(\w+)\}|\$(\w+)")
 WINDOWS_PATH = "; a Windows path in double quotes needs its backslashes doubled, or single quotes: path = 'C:\\notes'"
 
 
@@ -136,32 +164,56 @@ def _check_search(search: dict) -> None:
             raise ConfigError(f"[search] {key}: {means} ({low:g} to {high:g}), not {value!r}")
 
 
+def _check_value(where: str, key: str, value, spec) -> None:
+    """One value against what it must be: TEXT, FLAG, PATTERNS, TABLE, a tuple of choices, or
+    (int or float, low, high)."""
+    if spec == TEXT:
+        ok, what = isinstance(value, str), "text"
+    elif spec == FLAG:
+        ok, what = isinstance(value, bool), "true or false"
+    elif spec == PATTERNS:
+        ok = isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+        what = 'a list of patterns, e.g. ["**/*.md"]'
+    elif spec == TABLE:
+        ok, what = isinstance(value, dict), "a table, e.g. { key = 1 }"
+    elif isinstance(spec[0], str):
+        ok, what = value in spec, " or ".join(f'"{c}"' for c in spec)
+    else:
+        kind, low, high = spec
+        number = isinstance(value, (int, float)) and not isinstance(value, bool) and (kind is float or float(value).is_integer())
+        ok = number and low <= value <= high
+        what = f"{'a whole number' if kind is int else 'a number'} from {low:g} to {high:g}"
+    if not ok:
+        raise ConfigError(f"{where}: {key} is {what}, not {value!r}")
+
+
 def _check_source(s: dict) -> None:
     name, kind = s["name"], s["kind"]
     required, optional = KIND_KEYS[kind]
     if optional is not None:
-        _check_keys(f"source {name!r}", s, SOURCE_KEYS | required | optional)
+        _check_keys(f"source {name!r}", s, required | optional)
     missing = sorted(k for k in required if s.get(k) in (None, ""))
     if missing:
         raise ConfigError(f"source {name!r}: kind = {kind!r} needs {', '.join(f'`{k}`' for k in missing)}")
-    if "window" in s and isinstance(s["window"], dict):
+    for key, value in s.items():
+        if key in SOURCE_VALUES and not (kind == "python" and key not in INDEXED_KEYS | LIVE_KEYS | {"module"}):
+            _check_value(f"source {name!r}", key, value, SOURCE_VALUES[key])
+    if isinstance(s.get("window"), dict):
         _check_keys(f"source {name!r} window", s["window"], WINDOW_KEYS)
-    weight = s.get("weight")
-    if weight is not None and (isinstance(weight, bool) or not isinstance(weight, (int, float)) or not 0 <= weight <= 10):
-        raise ConfigError(f"source {name!r}: weight is a number from 0 to 10, not {weight!r}")
-    for key in ("include", "exclude"):
-        if key in s and not (isinstance(s[key], list) and all(isinstance(v, str) for v in s[key])) and not isinstance(s[key], str):
-            raise ConfigError(f'source {name!r}: {key} is a list of patterns, e.g. ["**/*.md"]')
+        for key, value in s["window"].items():
+            _check_value(f"source {name!r} window", key, value, WINDOW_VALUES[key])
+    if isinstance(s.get("headers"), dict):
+        for key, value in s["headers"].items():
+            _check_value(f"source {name!r} headers", key, value, TEXT)
 
 
 def _check_embedder(embedder: dict) -> None:
     kind = embedder.get("kind", "none")
     if kind in EMBEDDER_KEYS:  # an unknown kind is refused, with the list, when the embedder is made
         _check_keys(f"[embedder] kind = {kind!r}", embedder, EMBEDDER_COMMON | EMBEDDER_KEYS[kind])
-    for key in ("batch", "timeout", "query_timeout"):
-        value = embedder.get(key)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
-            raise ConfigError(f"[embedder] {key}: a number above 0, not {value!r}")
+    for key, value in embedder.items():
+        if key in EMBEDDER_VALUES:
+            _check_value("[embedder]", key, value, EMBEDDER_VALUES[key])
 
 
 def parse_config(data: dict, root: str | os.PathLike, path: Path | None = None) -> Config:

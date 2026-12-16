@@ -51,9 +51,10 @@ class EmbedderError(Exception):
     """The embedder could not be reached or answered something unexpected. `per_input`: it refused this
     input (a text too long, say), so other inputs may well work."""
 
-    def __init__(self, message: str, per_input: bool = False):
+    def __init__(self, message: str, per_input: bool = False, public: str = ""):
         super().__init__(message)
         self.per_input = per_input
+        self.public = public  # what may be shown to the model: no address, no path
 
 
 class Embedder:
@@ -206,8 +207,11 @@ class RecordedEmbedder(Embedder):
         missing = [(k, t) for k, t in dict(zip(keys, texts)).items() if k not in self.vectors]
         if missing:
             if os.environ.get("AI_RECALL_RECORD") != "1" or not self.record_with:
+                # a text that was never recorded is this text's problem, not the embedder being down: the others go on
                 raise EmbedderError(
-                    f"{len(missing)} text(s) have no recorded vector in {self.path}; record them with AI_RECALL_RECORD=1 and `record_with`"
+                    f"{len(missing)} text(s) have no recorded vector in {self.path}; record them with AI_RECALL_RECORD=1 and `record_with`",
+                    per_input=True,
+                    public="it has no recorded vector",
                 )
             if self._inner is None:
                 self._inner = make_embedder(self.record_with)
@@ -244,7 +248,3 @@ def make_embedder(config: dict, root=None) -> Embedder:
 
 def to_blob(v: np.ndarray) -> bytes:
     return np.asarray(v, dtype=np.float16).tobytes()
-
-
-def from_blob(b: bytes) -> np.ndarray:
-    return np.frombuffer(b, dtype=np.float16)

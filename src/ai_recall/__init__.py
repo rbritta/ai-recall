@@ -3,15 +3,20 @@
 __version__ = "0.1.0"
 
 from .config import Config, ConfigError, load_config, parse_config  # noqa: E402
+from .embedders import EmbedderError  # noqa: E402
 from .engine import NotFound, Recall, SyncReport  # noqa: E402
 from .search import Hit  # noqa: E402
+from .store import Busy, IndexTooNew  # noqa: E402
 from .sources import Document, LiveSource, Source, fingerprint  # noqa: E402
 
 __all__ = [
+    "Busy",
     "Config",
     "ConfigError",
     "Document",
+    "EmbedderError",
     "Hit",
+    "IndexTooNew",
     "LiveSource",
     "NotFound",
     "Recall",

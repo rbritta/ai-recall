@@ -86,6 +86,10 @@ class Source:
     def describe(self) -> str:
         return self.kind
 
+    def missing(self) -> str | None:
+        """What is not there for this source to read (a folder, a file), or None."""
+        return None
+
 
 class LiveSource:
     """A source that searches itself. Subclasses implement search, and open when they can."""

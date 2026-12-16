@@ -8,9 +8,12 @@ it offers writes: indexing is `ai-recall sync`, run by you or a scheduler, never
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import math
 import sys
 import traceback
+from urllib.parse import urlsplit, urlunsplit
 
 from . import __version__
 from .config import ConfigError
@@ -99,19 +102,39 @@ EMBEDDER_DOWN = "search by meaning is unavailable right now (the embedder did no
 
 def for_model(d: dict) -> dict:
     out = {k: v for k, v in d.items() if k != "where"}
-    if not str(out.get("uri") or "").startswith(("http://", "https://")) or _local_address(out["uri"]):
+    link = _web_link(str(out.get("uri") or ""))
+    if link:
+        out["uri"] = link
+    else:
         out.pop("uri", None)
     return out
 
 
-def _local_address(uri: str) -> bool:
-    host = uri.split("://", 1)[1].split("/", 1)[0].split("@")[-1].rsplit(":", 1)[0].lower().strip("[]")
-    return (
-        host in ("localhost", "::1")
-        or host.startswith(("127.", "10.", "192.168.", "169.254."))
-        or host.endswith(".local")
-        or (host.startswith("172.") and host.split(".")[1].isdigit() and 16 <= int(host.split(".")[1]) <= 31)
-    )
+LOCAL_NAMES = (".local", ".lan", ".internal", ".home.arpa", ".localdomain")
+
+
+def _web_link(uri: str) -> str | None:
+    """The link as the model may see it: http(s) to a host outside this machine and its network, without a
+    user or password in it. Anything else is None."""
+    try:
+        parts = urlsplit(uri)
+        host = (parts.hostname or "").rstrip(".").lower()
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not host:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved or ip.is_multicast:
+            return None
+    elif host == "localhost" or "." not in host or host.endswith(LOCAL_NAMES):
+        return None  # "intranet", "nas.lan": names that only mean something here
+    netloc = (f"[{host}]" if ip is not None and ip.version == 6 else host) + (f":{port}" if port else "")
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def _int(value, name: str, low: int, high: int, default: int) -> int:
@@ -123,7 +146,7 @@ def _int(value, name: str, low: int, high: int, default: int) -> int:
         n = float(value)
     except ValueError:
         raise ValueError(f"`{name}` must be an integer, not {value!r}") from None
-    if n != int(n):
+    if not math.isfinite(n) or n != int(n):
         raise ValueError(f"`{name}` must be an integer, not {value!r}")
     return max(low, min(int(n), high))
 
@@ -267,7 +290,9 @@ class Server:
                 text = (
                     "\n".join(
                         f"- {r['name']} ({r['kind']}{', live' if r['live'] else ''}): {r['docs']} documents, {r['chunks']} passages"
+                        + (f" ({r['without_vector']} without a vector yet: found by words only)" if r["without_vector"] else "")
                         + (f", last changed {r['last_indexed']}" if r["last_indexed"] else "")
+                        + ("" if r["live"] or r["last_indexed"] else ", never indexed")
                         for r in rows
                     )
                     or "No sources configured."

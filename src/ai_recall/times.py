@@ -88,7 +88,10 @@ def parse_when(value, end: bool = False) -> float | None:
         return None
     s = str(value).strip()
     if s[-1:] in RELATIVE and s[:-1].isdigit():
-        return datetime.now(timezone.utc).timestamp() - RELATIVE[s[-1]] * int(s[:-1])
+        back = RELATIVE[s[-1]] * int(s[:-1]) if len(s) < 12 else math.inf
+        if back > 400 * 365 * 86400:
+            raise ValueError(f"not a time: {value!r} (more than 400 years back)")
+        return datetime.now(timezone.utc).timestamp() - back
     if NUMBER.match(s) and abs(float(s)) < 1e9:
         # "10" is 1970 as epoch seconds: a model that means ten days says so with "10d"
         raise ValueError(f"not a time: {value!r} (a bare number is epoch seconds; for days back write {s}d)")

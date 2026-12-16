@@ -116,9 +116,9 @@ def test_the_age_limit_moves_with_the_clock_in_a_long_running_sync(tmp_path, mon
 
 
 def test_a_template_keeps_backslashes_that_are_in_the_record():
-    rec = {"subject": "Build fails", "body": "Path is C:\\new\\tools, regex a\\nb"}
-    assert render(rec, "{subject}\\n{body}") == "Build fails\nPath is C:\\new\\tools, regex a\\nb"
-    assert render(rec, "{subject}\n{body}") == "Build fails\nPath is C:\\new\\tools, regex a\\nb"
+    rec = {"subject": "Build fails", "body": "Path is share\\new\\tools, regex a\\nb"}
+    assert render(rec, "{subject}\\n{body}") == "Build fails\nPath is share\\new\\tools, regex a\\nb"
+    assert render(rec, "{subject}\n{body}") == "Build fails\nPath is share\\new\\tools, regex a\\nb"
 
 
 def test_a_chat_window_stays_in_its_file(tmp_path):

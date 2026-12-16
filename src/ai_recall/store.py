@@ -117,7 +117,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vocab USING fts5vocab('chunks_fts', 'r
 class Store:
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.parent.exists():
+            self.path.parent.mkdir(parents=True)
+            # the index holds a copy of every document: a folder made for it stays out of git
+            (self.path.parent / ".gitignore").write_text("*\n", encoding="utf-8")
         self.db = sqlite3.connect(self.path, timeout=60, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys=ON")
@@ -266,6 +269,12 @@ class Store:
         sql = "SELECT COUNT(DISTINCT c.hash) " + self._MISSING.format(marks=",".join("?" * len(skip)))
         return self.db.execute(sql, (embedder, embedder, *skip)).fetchone()[0]
 
+    def missing_by_source(self, embedder: str, skip=()) -> dict[str, int]:
+        """Passages without a vector from `embedder` (and not refused by it), per source."""
+        skip = list(skip)
+        sql = "SELECT d.source, COUNT(DISTINCT c.hash) " + self._MISSING.format(marks=",".join("?" * len(skip))) + " GROUP BY d.source"
+        return dict(self.db.execute(sql, (embedder, embedder, *skip)).fetchall())
+
     def count_refused(self, embedder: str) -> int:
         return self.db.execute("SELECT COUNT(*) FROM refused WHERE embedder = ?", (embedder,)).fetchone()[0]
 
@@ -317,10 +326,8 @@ class Store:
         sql = f"""SELECT c.id, bm25(chunks_fts, 2.0, 1.5, 1.0) AS rank FROM chunks_fts
                   JOIN chunks c ON c.id = chunks_fts.rowid JOIN docs d ON d.id = c.doc_id
                   WHERE {" AND ".join(where)} ORDER BY rank LIMIT ?"""
-        try:
-            return [(r[0], r[1]) for r in self.db.execute(sql, (*args, limit))]
-        except sqlite3.OperationalError:
-            return []
+        # an error goes up: the engine turns it into a warning, so "no results" never means "did not look"
+        return [(r[0], r[1]) for r in self.db.execute(sql, (*args, limit))]
 
     def term_counts(self, terms: list[str]) -> tuple[dict[str, int], int]:
         """How many chunks hold each (folded) term, and how many chunks there are."""
@@ -333,7 +340,7 @@ class Store:
 
     def chunk(self, chunk_id: int) -> sqlite3.Row | None:
         return self.db.execute(
-            """SELECT c.*, d.source, d.key, d.title, d.time, d.uri, d.kind, d.meta AS doc_meta
+            """SELECT c.*, d.source, d.key, d.title, d.time, d.uri, d.kind
                FROM chunks c JOIN docs d ON d.id = c.doc_id WHERE c.id = ?""",
             (chunk_id,),
         ).fetchone()

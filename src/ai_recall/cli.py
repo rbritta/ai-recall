@@ -142,6 +142,10 @@ def cmd_serve(args) -> int:
     from .mcp import Server
 
     recall = _recall(args)  # fail now, with the reason on stderr, not after the handshake on every call
+    gone = [f"source {n!r}: {m}" for n, s in recall.sources.items() if not s.live and (m := s.missing())]
+    if gone:
+        recall.close()
+        raise ConfigError("; ".join(gone))
     try:
         Server(lambda: recall).serve()
     finally:
@@ -223,7 +227,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("sync", parents=[common], help="bring the index up to date")
     s.add_argument("--source", action="append", help="only this source (repeatable)")
-    s.add_argument("--prune", action="store_true", help="also drop sources no longer in the config, and the documents of a source that found nothing")
+    s.add_argument(
+        "--prune", action="store_true", help="also drop sources no longer in the config, and the documents of a source that found nothing"
+    )
     s.add_argument("--no-embed", action="store_true", help="index words now, vectors later")
     s.add_argument("--every", type=float, metavar="SECONDS", help="keep running, syncing every SECONDS")
     s.set_defaults(fn=cmd_sync)

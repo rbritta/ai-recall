@@ -203,6 +203,9 @@ class JsonlSource(RecordSource):
     def describe(self):
         return f"jsonl {self.pattern}"
 
+    def missing(self):
+        return None if MAGIC.search(self.pattern) or Path(self.pattern).is_file() else f"no file at {self.pattern}"
+
     def _files(self) -> list[tuple[str, Path]]:
         if not MAGIC.search(self.pattern):
             p = Path(self.pattern)
@@ -265,6 +268,9 @@ class SqliteSource(RecordSource):
 
     def describe(self):
         return f"sqlite {self.path}"
+
+    def missing(self):
+        return None if self.path.is_file() else f"no database at {self.path}"
 
     def records(self):
         if not self.path.is_file():

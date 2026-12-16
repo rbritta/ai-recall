@@ -27,6 +27,7 @@ import os
 import re
 import time
 from functools import lru_cache
+from urllib.parse import quote
 from pathlib import Path
 
 from ..chunking import first_heading
@@ -113,14 +114,23 @@ def _matches(rel: str, patterns: list[str]) -> bool:
 
 
 def decode(raw: bytes) -> str | None:
-    """The text of a file: UTF-8, or UTF-16 with a byte order mark; None when it looks binary."""
+    """The text of a file: UTF-8, UTF-16 with a byte order mark, or else Windows-1252 (what Notepad saved as
+    "ANSI" for years); None when it looks binary."""
     if raw.startswith(codecs.BOM_UTF8):
         return raw[len(codecs.BOM_UTF8) :].decode("utf-8", "replace")
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", "replace")
     if b"\0" in raw[:4096]:
         return None
-    return raw.decode("utf-8", "replace")
+    text = raw.decode("utf-8", "replace")
+    bad = text.count("\ufffd")
+    if bad:
+        # in cp1252 (an accented word) nearly every byte above 127 breaks UTF-8; in a UTF-8 file with one broken
+        # byte (a log cut mid-character) almost none do, and that file stays UTF-8
+        high = len(raw) - len(raw.decode("ascii", "ignore"))
+        if bad * 2 >= high:
+            return raw.decode("cp1252", "replace")
+    return text
 
 
 class FolderSource(Source):
@@ -134,6 +144,7 @@ class FolderSource(Source):
         self.include = as_list(config.get("include")) or ["**/*.md", "**/*.txt"]
         self.exclude = as_list(config.get("exclude"))
         self.max_bytes = int(config.get("max_bytes", 2_000_000))
+        self.uri = config.get("uri")  # a link for each file, e.g. "https://git.example.com/docs/blob/main/{key}#L{start}-L{end}"
         age = config.get("max_age_days")
         self.max_age = None if age is None else float(age) * 86400  # measured at each scan: `sync --every` runs for days
         # without "**", a pattern says how deep files can be: do not walk below that
@@ -142,6 +153,9 @@ class FolderSource(Source):
 
     def describe(self):
         return f"folder {self.path}"
+
+    def missing(self):
+        return None if self.path.is_dir() else f"{self.path} is not a folder"
 
     def _files(self):
         if not self.path.is_dir():
@@ -194,7 +208,7 @@ class FolderSource(Source):
             text=text,
             title=title,
             time=st.st_mtime,
-            uri=full.resolve().as_uri(),
+            uri=self.uri.replace("{key}", quote(key)) if self.uri else full.resolve().as_uri(),
             kind=kind,
             fingerprint=f"{st.st_size}:{st.st_mtime_ns}",
         )

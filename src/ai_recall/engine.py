@@ -19,7 +19,7 @@ import math
 import sqlite3
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+import threading
 from dataclasses import dataclass, field
 
 from .chunking import CHUNKER_VERSION, MAX_CHARS, chunk_text
@@ -67,6 +67,24 @@ class SyncReport:
         return s
 
 
+class _Call:
+    """A live source's call in a daemon thread. One that never returns cannot keep the process alive at exit
+    (an executor's threads are joined there), and while it runs its source is not asked again."""
+
+    def __init__(self, fn, *args):
+        self.done = threading.Event()
+        self.result = self.error = None
+        threading.Thread(target=self._run, args=(fn, args), daemon=True, name="ai-recall-live").start()
+
+    def _run(self, fn, args):
+        try:
+            self.result = fn(*args)
+        except BaseException as e:  # whatever a plugin raises is reported, not lost in a thread
+            self.error = e
+        finally:
+            self.done.set()
+
+
 class NotFound(LookupError):
     pass
 
@@ -77,6 +95,19 @@ def embed_text(title: str, heading: str, text: str) -> str:
     return f"{head}\n{text}" if head else text
 
 
+def place_uri(uri: str, start: int | None, end: int | None) -> str:
+    """A document's link pointed at lines: `{start}` and `{end}` in a folder's `uri` template (a link to the
+    lines on a git host), or #L for a file. Without lines, a template's line part goes."""
+    if "{start}" in uri or "{end}" in uri:
+        if start:
+            return uri.replace("{start}", str(start)).replace("{end}", str(end or start))
+        base, _, frag = uri.partition("#")
+        return base if "{start}" in frag or "{end}" in frag else uri.replace("{start}", "").replace("{end}", "")
+    if uri.startswith("file:") and start:
+        return f"{uri}#L{start}"
+    return uri
+
+
 def text_hash(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()
 
@@ -85,15 +116,11 @@ class Recall:
     def __init__(self, config: Config, log=None):
         self.config = config
         self.log = log or (lambda msg: print(msg, file=sys.stderr))
-        self.store = Store(config.index)
+        # everything that can refuse the configuration comes before the index is opened: nothing to close
         self.embedder = make_embedder(config.embedder, config.root)
-        self.sources = {}
-        for s in config.sources:
-            self.sources[s["name"]] = make_source(s, config.root)
-            if s.get("join") not in (None, "keyword", "semantic"):
-                raise ConfigError(f'source {s["name"]!r}: join must be "keyword" or "semantic"')
-            if not isinstance(s.get("embed", True), bool):
-                raise ConfigError(f"source {s['name']!r}: embed must be true or false")
+        self.sources = {s["name"]: make_source(s, config.root) for s in config.sources}
+        self.vectors = VectorIndex(config.search.get("vectors", "float32"))
+        self.store = Store(config.index)
         # sources searched by words only (logs, say): their passages are never embedded
         self.words_only = [s["name"] for s in config.sources if s.get("embed") is False]
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
@@ -104,8 +131,10 @@ class Recall:
         self.alpha = float(search.get("alpha", 0.6))  # README, "What the evals show": how it was chosen
         self.rrf_k = float(search.get("rrf_k", RRF_K))
         self.pool = int(search.get("pool", 50))
-        self.vectors = VectorIndex(config.search.get("vectors", "float32"))
         self._meaning_down_until = 0.0  # after the embedder fails at query time, searches skip it a while
+        self._live_calls: dict[str, _Call] = {}  # the last call to each live source, maybe still running
+        self._state_at = None  # what the index holds, per source; reread when the index changes
+        self._state: dict = {}
 
     @classmethod
     def from_config(cls, path=None, **kw) -> "Recall":
@@ -315,6 +344,14 @@ class Recall:
         lists: dict[str, list] = {}
         warnings: list[str] = []
         live_docs: dict = {}
+        if sources and mode != "hybrid" and live:
+            warnings.append(f"{', '.join(live)}: a live source is searched in hybrid mode only; left out")
+        if sources and mode == "semantic" and any(n in self.words_only for n in indexed):
+            warnings.append(f"{', '.join(n for n in indexed if n in self.words_only)}: searched by words only; left out of semantic mode")
+        never = [n for n in indexed if n not in self._index_state()["synced"]]
+        if never:
+            # an index nobody synced answers "no results", and the agent would take that for "nothing says so"
+            warnings.append(f"{', '.join(never)}: never indexed, so not searched (run ai-recall sync)")
         if indexed and mode in ("keyword", "hybrid"):
             _, terms = query_terms(query)
             counts, total = self.store.term_counts(terms)
@@ -363,7 +400,20 @@ class Recall:
         return (hits + later)[:k], warnings
 
     MEANING_DOWN = "search by meaning is unavailable right now (the embedder did not answer); these results are by words only"
+    MEANING_REFUSED = "search by meaning could not take this query ({why}); these results are by words only"
     BREAK_SECONDS = 30
+
+    def _index_state(self) -> dict:
+        """Per source: documents and passages, and passages that wait for a vector. Read again only when the
+        index changes, so a search pays for it once per sync, not every time."""
+        eid = self.embedder.id if self.embedder.enabled else None
+        at = (self.store.generation(), self.store.vector_generation(), eid)
+        if at != self._state_at:
+            missing = self.store.missing_by_source(eid, self.words_only) if eid else {}
+            synced = {n for n in self.sources if self.store.get_meta(f"shape:{n}") is not None}
+            self._state = {"synced": synced, "missing": missing}
+            self._state_at = at
+        return self._state
 
     def _by_meaning(self, query, pool, names, t_since, t_until, mode, warnings) -> list | None:
         if not self.embedder.enabled:
@@ -392,26 +442,49 @@ class Recall:
             self.log(f"embedder: {e}")
             if mode == "semantic":
                 raise
-            warnings.append(self.MEANING_DOWN)
+            # a query refused (too long, or never recorded) says nothing about the next one: no pause
+            warnings.append(self.MEANING_REFUSED.format(why=e.public or "the embedder refused it") if e.per_input else self.MEANING_DOWN)
             return None
+        if self.vectors.matrix is not None and q.shape[0] != self.vectors.matrix.shape[1]:
+            msg = (
+                f"search by meaning is unavailable: the embedder now gives {q.shape[0]} dimensions and the index holds "
+                f"{self.vectors.matrix.shape[1]} (a different model under the same name?)"
+            )
+            if mode == "semantic":
+                raise ValueError(msg)
+            warnings.append(msg + "; these results are by words only")
+            return None
+        missing = sum(self._index_state()["missing"].get(n, 0) for n in names)
+        if missing:
+            # a sync that has not embedded yet (or an embedder switch halfway): say what meaning did not see
+            warnings.append(f"{missing} passage(s) have no vector yet, so search by meaning did not see them (run ai-recall sync)")
         return [(("c", cid), cos) for cid, cos in self.vectors.search(q, pool, names, t_since, t_until)]
 
     def _ask_live(self, names, query, pool, t_since, t_until, warnings, live_docs) -> dict[str, list]:
         """Every live source at once, each in a thread, under one deadline: one that hangs costs the search
         its own timeout, not the sum of all of them."""
-        deadline = max(float(getattr(self.sources[n], "timeout", 0) or self.LIVE_TIMEOUT) for n in names) + 2
-        pool_ = ThreadPoolExecutor(max_workers=len(names), thread_name_prefix="ai-recall-live")
-        futures = {n: pool_.submit(self.sources[n].search, query, pool, t_since, t_until) for n in names}
-        done, _ = wait(list(futures.values()), timeout=deadline)
-        pool_.shutdown(wait=False, cancel_futures=True)
+        deadline = max(self._live_timeout(n) for n in names)
+        calls = {}
+        for n in names:
+            last = self._live_calls.get(n)
+            if last is not None and not last.done.is_set():
+                # still busy with an earlier search: asking again would pile up threads behind a hung source
+                warnings.append(f"{n}: the live source is still answering an earlier search; this one went on without it")
+                continue
+            calls[n] = self._live_calls[n] = _Call(self.sources[n].search, query, pool, t_since, t_until)
+        end = time.monotonic() + deadline
+        for call in calls.values():
+            call.done.wait(max(0.0, end - time.monotonic()))
         out = {}
-        for name, future in futures.items():
-            if future not in done:
+        for name, call in calls.items():
+            if not call.done.is_set():
                 warnings.append(f"{name}: the live source did not answer in {deadline:g} s; the search went on without it")
                 continue
             # a live source is someone else's service: whatever it does, it never sinks the search
             try:
-                items, bad = self._live_items(name, future.result(), live_docs)
+                if call.error is not None:
+                    raise call.error
+                items, bad = self._live_items(name, call.result, live_docs)
             except Exception as e:
                 warnings.append(f"{name}: the live source failed ({type(e).__name__}); the search went on without it")
                 self.log(f"{name}: {type(e).__name__}: {e}")
@@ -422,6 +495,10 @@ class Recall:
         return out
 
     LIVE_TIMEOUT = 10.0
+
+    def _live_timeout(self, name) -> float:
+        """How long a search or an open waits for a live source: its own timeout, plus a little."""
+        return float(getattr(self.sources[name], "timeout", 0) or self.LIVE_TIMEOUT) + 2
 
     @staticmethod
     def _live_items(name, found, live_docs) -> tuple[list, int]:
@@ -471,9 +548,7 @@ class Recall:
             return None
         start, end = row["start_line"], row["end_line"]
         location = (f"L{start}" if start == end else f"L{start}-L{end}") if start else ""
-        uri = row["uri"]
-        if uri.startswith("file:") and start:
-            uri = f"{uri}#L{start}"
+        uri = place_uri(row["uri"], start, end)
         shared = bool(start) and self.store.lines_shared(row["doc_id"], start, end)
         return Hit(
             ref=make_ref(row["source"], row["key"], start, end, row["ord"], by_chunk=shared),
@@ -506,8 +581,17 @@ class Recall:
             raise NotFound(f"{ref}: no source {source!r} in the configuration; known: {', '.join(self.sources) or 'none'}")
         if src.live:
             opener = getattr(src, "open", None)
-            doc = opener(key) if callable(opener) else None
-            if doc is None:
+            if not callable(opener):
+                raise NotFound(f"{ref}: the live source {source!r} cannot open it")
+            deadline = self._live_timeout(source)
+            call = _Call(opener, key)
+            if not call.done.wait(deadline):
+                raise NotFound(f"{ref}: the live source {source!r} did not answer in {deadline:g} s")
+            if call.error is not None:
+                self.log(f"{source}: open {key!r}: {type(call.error).__name__}: {call.error}")
+                raise NotFound(f"{ref}: the live source {source!r} could not open it ({type(call.error).__name__})")
+            doc = call.result
+            if not isinstance(doc, Document):
                 raise NotFound(f"{ref}: the live source {source!r} cannot open it")
             text = doc.text[:max_chars]
             return {
@@ -536,15 +620,21 @@ class Recall:
             hit = [0]
         if not hit:
             raise NotFound(f"{ref}: no such place in {source}:{key} (it may have changed; search again)")
-        lo = max(0, hit[0] - (context if frag else 0))
-        hi = min(len(chunks) - 1, hit[-1] + context) if frag else len(chunks) - 1
-        parts, size, truncated = [], 0, False
-        for c in chunks[lo : hi + 1]:
-            if parts and size + len(c["text"]) > max_chars:
+        want_lo = max(0, hit[0] - context) if frag else 0
+        want_hi = min(len(chunks) - 1, hit[-1] + context) if frag else len(chunks) - 1
+        # the passages the ref names come first; then the ones around them, one after and one before in
+        # turn, while they fit: asking for more context never pushes out what was asked for
+        order = list(range(hit[0] + 1, hit[-1] + 1))
+        for step in range(1, max(hit[0] - want_lo, want_hi - hit[-1]) + 1):
+            order += [i for i in (hit[-1] + step, hit[0] - step) if want_lo <= i <= want_hi]
+        lo = hi = hit[0]
+        size, truncated = len(chunks[lo]["text"]), False
+        for i in order:
+            if size + len(chunks[i]["text"]) > max_chars:
                 truncated = True
                 break
-            parts.append(c)
-            size += len(c["text"])
+            lo, hi, size = min(lo, i), max(hi, i), size + len(chunks[i]["text"])
+        parts = chunks[lo : hi + 1]
         out_chunks = []
         spans = [(c["start_line"], c["end_line"]) for c in chunks]
 
@@ -553,7 +643,7 @@ class Recall:
                 source, key, c["start_line"], c["end_line"], c["ord"], by_chunk=spans.count((c["start_line"], c["end_line"])) > 1
             )
 
-        after = lo + len(parts)
+        after = hi + 1
         for c in parts:
             loc = (
                 (f"L{c['start_line']}" if c["start_line"] == c["end_line"] else f"L{c['start_line']}-L{c['end_line']}")
@@ -574,7 +664,7 @@ class Recall:
             "key": key,
             "title": d["title"],
             "time": iso(d["time"]),
-            "uri": d["uri"],
+            "uri": place_uri(d["uri"], parts[0]["start_line"], parts[-1]["end_line"]),
             "text": "\n\n".join(c["text"] for c in out_chunks),
             "truncated": truncated,
             "next": ref_of(chunks[after]) if after < len(chunks) else None,
@@ -587,17 +677,19 @@ class Recall:
         """Every configured source, and with `removed` the ones still in the index but no longer configured
         (searched and opened by nobody; `sync --prune` deletes them)."""
         stats = self.store.stats()
+        missing = self._index_state()["missing"]
         out = []
         for name, src in self.sources.items():
             s = stats.get(name, {})
             out.append(
                 {
                     "name": name,
-                    "kind": src.kind if hasattr(src, "kind") else "python",
+                    "kind": src.config.get("kind") or getattr(src, "kind", "python"),
                     "live": bool(src.live),
                     "where": src.describe() if hasattr(src, "describe") else "",
                     "docs": s.get("docs", 0),
                     "chunks": s.get("chunks", 0),
+                    "without_vector": missing.get(name, 0),
                     "last_indexed": iso(s.get("last_indexed")),
                 }
             )
@@ -610,6 +702,7 @@ class Recall:
                     "where": "",
                     "docs": stats[name]["docs"],
                     "chunks": stats[name]["chunks"],
+                    "without_vector": 0,
                     "last_indexed": iso(stats[name]["last_indexed"]),
                 }
             )

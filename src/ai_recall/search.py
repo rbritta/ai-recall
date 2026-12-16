@@ -80,6 +80,9 @@ def make_ref(
         return f"{base}#L{start}" if not end or end == start else f"{base}#L{start}-L{end}"
     if ord_ and (ord_ > 1 or by_chunk):
         return f"{base}#c{ord_}"
+    if REF_FRAGMENT.search(key):
+        # a key that ends like a fragment (a permalink "...#L10") needs one of its own, or it would be read as one
+        return f"{base}#c{ord_ or 1}"
     return base
 
 
