@@ -42,3 +42,5 @@ New passages or questions need new vectors: point `AI_RECALL_RECORD_URL` at an O
 ## Style
 
 English everywhere: code, comments, docs, commit messages. Say why in comments, not what. One change per pull request, with its tests.
+
+By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).
