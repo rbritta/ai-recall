@@ -17,7 +17,12 @@ Fixed:
 - A long line was cut in the middle of a word, with one ref for all its parts; line numbers moved after a form feed; a title could come from a code block.
 - Stale index: a change of a record's time or link, of a source's settings, or a file that became unreadable left the old text searchable.
 - The eval ignored the warnings of its searches, so with the embedder down "hybrid" measured words only; `#c` refs never counted.
-- An eval sweep compared each row, question by question, with its last row instead of with the configured setting.
+- An eval sweep compared each row, question by question, with its last row instead of with the configured setting, and a gate without a mode was checked against the last row too.
+- A sync that could not read a file now (locked by another process, a share that came back empty, a JSON Lines file not there) removed it from the index with its vectors. What cannot be read stays, as an error in the report; a source that finds nothing keeps its documents until `sync --prune`.
+- `include` and `exclude` written as one string were read as a list of characters; `max_age_days` was measured once, so in `sync --every` old files never left; a record template rewrote `\n` inside the record's own text; a chat window could join two files; a heading ending in `#` (`C#`) lost it.
+- A search answered "no results" when it could not look: passages without a vector yet, a source never synced, a mode that cannot search a source asked for by name, a failing word search, a query vector of another size. Each is now a warning, and fails an eval gate.
+- A live source that never answered kept `ai-recall search` from exiting and piled up threads in the MCP server; `open` on a live source had no deadline, and its failure was a protocol error. The HTTP deadline now covers connecting and the headers, and redirects are not followed, so credentials never go to another host.
+- `open` with wide context could leave out the passage its ref names; a key ending like a fragment (`#L10`) gave a ref that `open` could not read; links to local or private hosts (IPv6, `0.0.0.0`, intranet names) or with credentials reached the model; a Windows-1252 file was indexed with replacement characters.
 
 Changed:
 
@@ -26,6 +31,9 @@ Changed:
 - Rank fusion takes the lists' weights and a configurable `rrf_k`.
 - A live source without a `weight` weighs like words when there is no search by meaning.
 - Vectors are held in memory as float32 (about 25 times faster search); `vectors = "float16"` keeps the old footprint.
+- A query term is dropped for being common only once it is in 1,000 passages or more: on a small index dropping bought no speed and lost words of the domain. The demo moved (words 0.75 to 0.80 at hit@3, hybrid MRR 0.91 to 0.89).
+- The values of sources, windows and the embedder are checked like `[search]`; `serve` stops before the handshake when a folder or file is not there, or a path uses an unset variable.
+- Eval: the phrases in `contains` are one target in recall@k; a question whose search fails is a row with a warning, not the end of the run; a target missing from the index fails the gates.
 - MCP: arguments of the wrong type get a plain answer; errors and warnings say what happened in general words, details go to stderr; web links reach the model; `open` sends its text once and gives the next ref; hits carry each list's raw score; a plugin's print no longer corrupts the protocol; `serve` fails before the handshake when the configuration cannot run.
 
 Added:
@@ -35,6 +43,10 @@ Added:
 - `docs/SOURCES.md`: every source kind, the HTTP contract and the plugin contract.
 - The agent eval checks the server by behavior: it replays the recorded tool calls instead of fingerprinting the code.
 - The release workflow publishes to PyPI by trusted publishing.
+- Eval: `--baseline` lists the questions each mode lost and gained since an earlier `--json`, and `--max-lost` gates on them; `--rrf-k` sweeps rank fusion's constant; comparisons give the difference in MRR with its interval, and Holm-adjusted p-values in a sweep.
+- `scripts/fusion_cv.py`: nested cross-validation of the fusion settings, and the README's numbers from it.
+- A folder source can link each file (`uri`, with `{key}`, `{start}` and `{end}`); the index folder gets its own `.gitignore`; `list_sources` says how many passages have no vector yet.
+- CI counts branches in its coverage gate, and checks every number of the README's demo section.
 
 ## 0.1.0
 

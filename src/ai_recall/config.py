@@ -67,7 +67,7 @@ SEARCH_KEYS = {
     "rrf_k": (float, 1.0, 1000.0, "the rank fusion constant"),
     "per_doc": (int, 0, 1000, "passages of one document before the others, 0 for no limit"),
     "pool": (int, 1, 10000, "candidates taken from each list before fusing"),
-    "common_share": (float, 0.0, 1.0, "the share of passages above which a word is too common to require"),
+    "common_share": (float, 0.0, 1.0, "the share of passages above which a word is too common to require (once it is in 1,000 or more)"),
     "max_chars": (int, 200, 100000, "the most characters in one passage"),
     "vectors": (str, None, None, 'how vectors are kept in memory: "float32" or "float16"'),
 }

@@ -150,3 +150,35 @@ def test_a_jsonl_file_that_is_not_there_is_an_error(tmp_path):
 def test_a_title_ending_in_a_sharp_keeps_it():
     assert first_heading("# Notes on C#\n") == "Notes on C#"
     assert first_heading("# Closed ##\n") == "Closed"
+
+
+def test_sync_every_reports_a_bad_round_and_goes_on(tmp_path, monkeypatch, capsys):
+    """The loop of `sync --every`: a round that raises is reported, and the next one runs."""
+    import types
+
+    from ai_recall import cli
+    from ai_recall.engine import Recall as Engine
+
+    write(tmp_path, {"notes/a.md": "# A\n\nalpha\n"})
+    (tmp_path / "recall.toml").write_text('[[sources]]\nname = "notes"\nkind = "folder"\npath = "notes"\n')
+    real, rounds, naps = Engine.sync, [], []
+
+    def sync(self, **kw):
+        rounds.append(kw)
+        if len(rounds) == 1:
+            raise RuntimeError("the disk went away")
+        return real(self, **kw)
+
+    def sleep(seconds):
+        naps.append(seconds)
+        if len(naps) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(Engine, "sync", sync)
+    monkeypatch.setattr(cli, "time", types.SimpleNamespace(sleep=sleep))
+    assert cli.main(["--config", str(tmp_path / "recall.toml"), "sync", "--every", "5"]) == 0, "Ctrl-C ends the loop cleanly"
+    out = capsys.readouterr()
+    assert "error: RuntimeError: the disk went away" in out.err
+    assert "1 added" in out.out, "the round after the error ran"
+    assert naps == [5, 5, 5] and all(kw["wait"] == 0 for kw in rounds), "a looping sync never waits on the lock"
+    assert out.out.count("added") == 1, "a round with nothing new prints nothing"

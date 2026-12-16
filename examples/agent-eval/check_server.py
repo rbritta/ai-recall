@@ -9,7 +9,8 @@ comment would void the recordings), this checks its behavior:
                                       # vectors) and write server-surface.json, which the suite fingerprints,
                                       # so a change to a tool or the instructions voids the recordings
 
-Both index the documents with fixed file times, and run in UTC (TZ=UTC0, as agent.js starts the servers),
+Both index a copy of the documents whose files all have one fixed time (the working tree keeps its own
+times, so the demo's next sync does not read everything again), and run in UTC (TZ=UTC0, as agent.js starts the servers),
 so a `since` filter means the same on any machine. The vectors come from vectors.npz; recording
 fills it (AI_RECALL_RECORD=1 and AI_RECALL_EMBED_URL, see README.md). Dates in the results (when a document
 was written, when it was indexed) are left out of the comparison, and scores are compared to 4 decimals.
@@ -20,8 +21,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,7 +33,7 @@ if os.environ.get("TZ") != "UTC0":  # the zone must be set before the first time
     sys.exit(subprocess.run([sys.executable, __file__, *sys.argv[1:]], env={**os.environ, "TZ": "UTC0"}).returncode)
 
 import ai_recall.mcp  # noqa: E402
-from ai_recall import Recall, load_config  # noqa: E402
+from ai_recall import Recall, parse_config  # noqa: E402
 from ai_recall.mcp import PROTOCOLS, Server  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -43,10 +47,24 @@ SERVERS = {"grounded": "hybrid", "bare": "hybrid", "no-instructions": "no-instru
 CONFIGS = {"hybrid": "recall.toml", "no-instructions": "recall.toml", "words-only": "recall-words.toml"}
 
 
-def fix_times() -> None:
-    for folder in (HANDBOOK / "docs", HERE / "inbox"):
-        for f in folder.rglob("*.md"):
-            os.utime(f, (FILE_TIME, FILE_TIME))
+def on_copy(config: str, work: Path):
+    """The config with its sources read from copies in `work` whose files all have FILE_TIME. The index
+    stays where the config puts it, so the servers agent.js starts read what was indexed here."""
+    data = tomllib.loads((HERE / config).read_text(encoding="utf-8"))
+    for s in data["sources"]:
+        src = (HERE / s["path"]).resolve()
+        dst = work / s["name"]
+        if not dst.exists():
+            if src.is_dir():
+                shutil.copytree(src, dst)
+            else:
+                dst.mkdir()
+                shutil.copy2(src, dst / src.name)
+            for f in dst.rglob("*"):
+                if f.is_file():
+                    os.utime(f, (FILE_TIME, FILE_TIME))
+        s["path"] = str(dst if src.is_dir() else dst / src.name)
+    return parse_config(data, HERE, HERE / config)
 
 
 def server(name: str, recall: Recall) -> Server:
@@ -112,12 +130,20 @@ def replay(s: Server, tool: str, args: dict):
 
 
 def main(argv: list[str]) -> int:
-    fix_times()
+    recalls: dict[str, Recall] = {}
+    with tempfile.TemporaryDirectory() as work:
+        try:
+            return check(argv, Path(work), recalls)
+        finally:
+            for r in recalls.values():
+                r.close()
+
+
+def check(argv: list[str], work: Path, recalls: dict) -> int:
     prepare = "--prepare" in argv
-    recalls = {}
     for name, config in CONFIGS.items():
         if config not in recalls:
-            r = recalls[config] = Recall(load_config(HERE / config), log=lambda m: None)
+            r = recalls[config] = Recall(on_copy(config, work), log=lambda m: None)
             rep = r.sync()
             if rep.errors or rep.missing_vectors:
                 print(f"{config}: {rep}; {'; '.join(rep.errors)}", file=sys.stderr)
@@ -143,8 +169,6 @@ def main(argv: list[str]) -> int:
         diff = same(recorded, now)
         if diff:
             failures.append(f"{target} {tool}({json.dumps(args, ensure_ascii=False)}){diff}")
-    for r in recalls.values():
-        r.close()
     if failures:
         print(f"{len(failures)} of {total} recorded tool calls answer differently now, so record again:", file=sys.stderr)
         for f in failures[:10]:

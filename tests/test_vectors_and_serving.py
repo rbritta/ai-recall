@@ -453,3 +453,27 @@ def test_vectors_kept_as_float16_rank_like_float32(tmp_path):
     for q in ("automobile", "physician", "rotate the passwords", "drizzle"):
         assert [h.ref for h in full.search(q, mode="semantic")[0]] == [h.ref for h in half.search(q, mode="semantic")[0]]
     assert [h.ref for h in half.search("automobile", mode="semantic", sources=["docs"], since="1d")[0]]
+
+
+def test_float16_with_a_narrow_filter_ranks_like_float32():
+    """A filter that keeps under half the rows takes the float16 path that converts only those rows."""
+    import numpy as np
+
+    from ai_recall.search import VectorIndex
+
+    rng = np.random.default_rng(3)
+    vecs = rng.normal(size=(300, 16)).astype(np.float16)
+    sources = np.array(["notes" if i % 10 == 0 else "chat" for i in range(300)], dtype=object)
+    built = {}
+    for dtype in ("float32", "float16"):
+        v = VectorIndex(dtype)
+        v.BLOCK = 7  # several blocks even on a few rows
+        v.ids, v.sources, v.times = np.arange(300, dtype=np.int64), sources, np.zeros(300)
+        v.matrix = vecs.astype(np.float32) if dtype == "float32" else vecs
+        built[dtype] = v
+    for _ in range(20):
+        q = rng.normal(size=16).astype(np.float32)
+        full, half = (built[d].search(q, 10, sources=["notes"]) for d in ("float32", "float16"))
+        assert [i for i, _ in full] == [i for i, _ in half] and all(i % 10 == 0 for i, _ in half)
+        assert np.allclose([s for _, s in full], [s for _, s in half], atol=1e-3)
+    assert len(built["float16"].search(q, 50, sources=["notes"])) == 30, "never more than the filter keeps"

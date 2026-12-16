@@ -109,27 +109,27 @@ The demo's 44 questions are of four kinds: exact codes and names, paraphrases wo
 
 | | hit@1 | hit@3 | hit@10 | mrr |
 |---|---|---|---|---|
-| words only | 0.68 | 0.75 | 0.82 | 0.73 |
+| words only | 0.68 | 0.80 | 0.82 | 0.74 |
 | meaning only | 0.80 | 0.95 | 0.95 | 0.86 |
-| hybrid, rank fusion (RRF) | 0.73 | 0.86 | 0.91 | 0.80 |
-| hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.87 |
-| hybrid, z-score fusion (default) | 0.84 | 0.98 | 0.98 | 0.91 |
+| hybrid, rank fusion (RRF) | 0.73 | 0.89 | 0.91 | 0.81 |
+| hybrid, min-max fusion | 0.77 | 0.98 | 0.98 | 0.86 |
+| hybrid, z-score fusion (default) | 0.82 | 0.98 | 0.98 | 0.89 |
 
-The table is checked against the eval on every push (`tests/test_demo.py`), so it cannot drift from the code. The hybrid rows use the default weight of meaning, `alpha = 0.6`; across weights, the MRR is:
+The table, the one below and the numbers in this section are checked against the eval on every push (`tests/test_demo.py`), so they cannot drift from the code. The hybrid rows use the default weight of meaning, `alpha = 0.6`, and rank fusion its usual constant, 60; across weights, the MRR is:
 
 | alpha | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
 |---|---|---|---|---|---|---|
-| z-score | 0.80 | 0.83 | 0.85 | 0.91 | 0.92 | 0.89 |
-| min-max | 0.77 | 0.80 | 0.83 | 0.87 | 0.92 | 0.92 |
-| rank fusion | 0.78 | 0.80 | 0.81 | 0.80 | 0.79 | 0.80 |
+| z-score | 0.79 | 0.81 | 0.85 | 0.89 | 0.92 | 0.91 |
+| min-max | 0.78 | 0.80 | 0.82 | 0.86 | 0.92 | 0.92 |
+| rank fusion | 0.79 | 0.80 | 0.80 | 0.81 | 0.81 | 0.81 |
 
-What it shows, and how sure it is (on 44 questions, one question is 0.02; `ai-recall eval` prints a 95% bootstrap interval for each MRR and an exact McNemar test between modes):
+What it shows, and how sure it is (on 44 questions, one question is 0.02; `ai-recall eval` gives each MRR a 95% bootstrap interval, and compares modes question by question with an exact McNemar test and an interval for the difference in MRR):
 
-- **Words alone miss paraphrases**: 0.55 at hit@3 on the 20 paraphrases ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature"). Hybrid finds 10 questions in its first three that words alone miss, and misses none they find (p = 0.002).
-- **Meaning alone blurs look-alike codes**: asked "LR-5007 what to do", it ranks the error catalog's other LR-50xx entries first and leaves LR-5007 out of its first ten, while words put it first. Hybrid against meaning alone is ahead at hit@1 (3 questions to 1) and in MRR (0.91, interval 0.83-0.97, against 0.86, 0.77-0.94), but on 44 questions that is not a significant difference.
-- **Score fusion beats rank fusion here, at every weight.** At `alpha = 0.6`, z-score fusion finds 5 questions in its first three that rank fusion misses, and none the other way (p = 0.06). Rank fusion adds 1 / (60 + rank) from each list, so it cannot tell a clear winner from a near tie; Bruch, Gai and Ingber found the same on public benchmarks ([An Analysis of Fusion Functions for Hybrid Retrieval](https://arxiv.org/abs/2210.11934)).
-- **Z-score and min-max tie at their best weights** (MRR 0.92 at 0.7); at the default, z-score is closer to it (0.91 against 0.87). Standardizing keeps the shape of a list: a clear winner stands out, near ties stay near. It does not see the level of a list, though: a list of uniformly weak matches looks like a list of uniformly strong ones.
-- **The default was chosen on the same questions it is measured on**, these 44 and the private set below, so these numbers say the setting fits these sets, not that it transfers. A convex combination needs few labeled questions to tune for a new collection; `ai-recall eval questions.jsonl --fusion zscore,convex --alpha 0.4,0.5,0.6,0.7` runs that sweep on yours.
+- **Words alone miss paraphrases**: 0.65 at hit@3 on the 20 paraphrases ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature"). Hybrid finds 8 questions in its first three that words alone miss, and misses none they find (p = 0.0078).
+- **Meaning alone blurs look-alike codes**: asked "LR-5007 what to do", it ranks the catalog entries for LR-5006 and LR-5004 above LR-5007, and since at most two passages of a document come first, LR-5007 falls out of the first ten; words put it first. Against meaning alone, hybrid is ahead by one question at hit@3 and by 0.03 in MRR (interval -0.04 to +0.11): on 44 questions, no significant difference.
+- **Rank fusion at its usual constant is behind here.** At `alpha = 0.6`, z-score fusion finds 4 questions in its first three that rank fusion with k = 60 misses, and none the other way, and is 0.08 ahead in MRR (0.03 to 0.15). Adding 1 / (60 + rank) from each list makes rank 1 and rank 5 worth nearly the same, so a clear winner barely stands out. With a small constant it catches up: k = 2 at 0.7 reaches 0.88 (`--rrf-k` sweeps it).
+- **Tuned, the fusions are close, and which one leads depends on the set.** [`scripts/fusion_cv.py`](scripts/fusion_cv.py) chooses each fusion's weight (and rank fusion's constant) on four fifths of the questions and measures it on the other fifth, over 20 shuffles. On held-out questions, z-score and min-max reach 0.91 on the demo and rank fusion 0.86; on the private set below, rank fusion reaches 0.69 and the other two 0.64 and 0.65. These differences are within the noise of either set.
+- **Why z-score at 0.6 is the default**: it is within 0.03 of the best setting on both sets (0.89 against 0.92 here, 0.69 against 0.72 on the private set), while rank fusion at its usual constant is 0.11 behind on the demo. It was chosen on these same sets, so this says it fits them, not that it transfers; `ai-recall eval questions.jsonl --fusion zscore,convex,rrf --alpha 0.5,0.6,0.7` runs the sweep on yours.
 
 A second, private eval runs on a real personal index: 60,000 passages in Portuguese from chat transcripts, notes, a journal and project docs, plus two live sources searched at query time. Its 32 questions were written by Claude, the model that helped build ai-recall, each from a passage drawn at random from the index (by source: notes, transcripts, extracted facts, journal, project docs), looking at that passage only; the target is a phrase of that passage (`contains`). The data stays private; the numbers do not:
 
@@ -152,7 +152,7 @@ By kind of question, at hit@3 (a question can be of two kinds):
 | acronym, asked expanded or the other way | 3 | 0.33 | 0.67 | 0.67 |
 | name, recent | 2 | 1.00 | 1.00 | 1.00 |
 
-On 32 questions one question is 0.03. Here the three fusions are within a question of each other at every cut (z-score against rank fusion: one question each way at hit@3), and rank fusion, weighted the same way, has the best MRR: the demo's lead of score fusion does not show up on this set. Across weights 0.5 to 0.8 every fusion lands between 0.64 and 0.72 MRR; below 0.5 all of them drop (0.54 to 0.59), because words alone are weak on this data. What holds on both sets is that hybrid is never behind either list alone: against words it is well ahead (8 questions to 1 at hit@3, p = 0.04), against meaning by one question. Real data is also harder: words alone fail on most paraphrases, and questions asked in one language about text written in another are the hardest kind for everything.
+On 32 questions one question is 0.03. Here the three fusions are within a question of each other at every cut (z-score against rank fusion: one question each way at hit@3), and rank fusion has the best MRR, the reverse of the demo. Across weights 0.5 to 0.8, and rank fusion's constants from 1 to 60, every fusion lands between 0.64 and 0.72 MRR; below 0.5 all of them drop (0.54 to 0.59), because words alone are weak on this data. What holds on both sets is that hybrid is never behind either list alone: against words it is well ahead (8 questions to 1 at hit@3, p = 0.04), against meaning by one question. Real data is also harder: words alone fail on most paraphrases, and questions asked in one language about text written in another are the hardest kind for everything.
 
 ### An agent on top
 
@@ -183,7 +183,7 @@ The method is not new. Standardizing each list's scores before adding them is wh
 
 **Chunking.** Markdown is cut at headings, and each passage keeps its heading path ("Error codes > LR-5003 ...") and its line numbers. Other text is cut at blank lines, then at lines, up to 1,200 characters; a line longer than that is cut at a sentence end or a space, and its parts get refs of their own (`#c2`). Records (JSON Lines, SQLite rows) are one passage each, or conversation windows: consecutive messages of the same chat, closed after a silence, the way the conversation reads.
 
-**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages ("the", "and") is dropped from the query, measured on the index itself, so this works in any language without a stopword list. What it buys is speed, not ranking: such a term matches most of the index, and dropping it makes word search about four times faster on the private index (median 20 ms against 77 ms), while the answers move by two questions at most on the demo and by none on the private set.
+**Words.** SQLite FTS5 with BM25 and accents folded. Every term is quoted and the terms are OR-ed, so plain questions work; quoted phrases stay phrases, and a code the tokenizer splits (`LR-5003`) is searched as a phrase. A term found in more than 15% of the passages, and in at least 1,000 of them ("the", "and" in a large index), is dropped from the query, measured on the index itself, so this works in any language without a stopword list. What it buys is speed, not ranking: such a term matches most of the index, and dropping it makes word search about four times faster on the private index (median 20 ms against 77 ms) and moves none of its answers. A smaller index keeps every term: in the demo's 63 passages, 15% is 9, and words of the domain like "fleet" and "console" would go while "why" and "was" stayed.
 
 **Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
 
@@ -278,8 +278,10 @@ Some clients, Claude Code among them, give the model the structured result of a 
 ```sh
 ai-recall eval questions.jsonl                                   # keyword, semantic and hybrid
 ai-recall eval questions.jsonl --fusion zscore,convex,rrf --alpha 0.5,0.7   # sweep the fusion
+ai-recall eval questions.jsonl --fusion rrf --rrf-k 2,10,60      # and rank fusion's constant
 ai-recall eval questions.jsonl --gate hit@3=0.9 --gate keyword.mrr=0.6   # fail CI below these
-ai-recall eval questions.jsonl --json                            # per question: rank, refs, warnings
+ai-recall eval questions.jsonl --json > before.json              # per question: rank, refs, warnings
+ai-recall eval questions.jsonl --baseline before.json --max-lost 0      # what a change lost and gained
 ```
 
 A questions file is JSON Lines:
@@ -289,7 +291,9 @@ A questions file is JSON Lines:
 {"id": "vendor", "q": "who supplies the badges", "contains": ["Acme Badges"], "tags": ["name"]}
 ```
 
-A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains`. The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, compares hybrid at the configured settings (or, without it, the last mode) with each other mode question by question, and lists the searches that came back with warnings: those measured something else than asked, and a gate on their mode fails.
+A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains` (alternatives: finding one is finding the target). The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, and compares hybrid at the configured settings (or, without it, the last mode) with each other mode question by question: wins and losses at hit@3 with McNemar's exact p-value, Holm-adjusted in a sweep, and the difference in MRR with its interval. It lists the searches that came back with warnings, which measured something else than asked: a gate on their mode fails, and so does every gate while a target is missing from the index.
+
+A change to a corpus that is still growing moves the numbers by itself, so compare a change against a baseline taken just before it on the same index, not against last month's: `--baseline` names the questions each mode lost and gained, and `--max-lost` fails CI past a number of them.
 
 ## Configuration
 
@@ -302,7 +306,7 @@ fusion = "zscore"            # or "convex" (min-max) or "rrf"
 rrf_k = 60                   # the rank fusion constant
 per_doc = 2                  # passages of one document before the others; 0 for no limit
 pool = 50                    # candidates taken from each list before fusing
-common_share = 0.15          # drop query terms found in more than this share of passages
+common_share = 0.15          # drop query terms found in more than this share of passages (and in 1,000 or more)
 max_chars = 1200             # passage size
 vectors = "float32"          # in memory; "float16" halves it, at about 25 times the search time
 ```

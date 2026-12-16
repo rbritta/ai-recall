@@ -12,12 +12,15 @@ questions:
 
 - hit@n: share of questions with a relevant hit in the first n.
 - MRR: the mean of 1 / rank of the first relevant hit (0 when none in the first k).
-- recall@k: share of the expected refs and texts found in the first k.
+- recall@k: share of the targets found in the first k: each `relevant` ref is one, and `contains` is one
+  (its phrases are ways of saying the same thing).
 
 Tags break the numbers down, so it shows where words win (exact codes, names) and where meaning wins
 (paraphrases), and whether fusing them loses anything. A small set moves a lot with one question, so the
-report gives each MRR a 95% bootstrap interval, and compares the last mode with each other one question
-by question (wins, losses, and the exact McNemar p-value on hit@3).
+report gives each MRR a 95% bootstrap interval, and compares one mode (hybrid as configured, in a sweep)
+with each other one question by question: wins and losses at hit@3 with the exact McNemar p-value
+(Holm-adjusted when there are several comparisons), and the paired difference in MRR with its interval.
+With a baseline (the `--json` of an earlier run), it lists the questions each mode lost and gained.
 
 A search that comes back with a warning (the embedder down, a live source failing) measured something
 else than asked: the report lists those questions, and gates fail while there are any. A `relevant` ref
@@ -35,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import as_list
+from .embedders import EmbedderError
 from .search import MODES, fold, parse_ref
 
 CUTS = (1, 3, 10)
@@ -149,8 +153,11 @@ def configured(entries: list[tuple[str, str, dict]], recall) -> str | None:
     return None
 
 
-def variants(modes, fusions=None, alphas=None) -> list[tuple[str, str, dict]]:
-    """(label, mode, settings) to measure: hybrid once per fusion and alpha asked for."""
+def variants(modes, fusions=None, alphas=None, rrf_ks=None) -> list[tuple[str, str, dict]]:
+    """(label, mode, settings) to measure: hybrid once per fusion and alpha asked for, and rank fusion once
+    per k (its constant moves its results as much as alpha does)."""
+    if rrf_ks and not fusions:
+        fusions = ["rrf"]
     out = []
     for m in modes:
         if m != "hybrid" or (not fusions and not alphas):
@@ -158,9 +165,14 @@ def variants(modes, fusions=None, alphas=None) -> list[tuple[str, str, dict]]:
             continue
         for f in fusions or [None]:
             for a in alphas or [None]:
-                settings = {k: v for k, v in (("fusion", f), ("alpha", a)) if v is not None}
-                label = "hybrid" + ("" if not settings else " (" + ", ".join(f"{k} {v}" for k, v in settings.items()) + ")")
-                out.append((label, m, settings))
+                for rk in (rrf_ks or [None]) if f == "rrf" else [None]:
+                    settings = {k: v for k, v in (("fusion", f), ("alpha", a), ("rrf_k", rk)) if v is not None}
+                    label = "hybrid" + (
+                        ""
+                        if not settings
+                        else " (" + ", ".join(f"{k} {v:g}" if isinstance(v, float) else f"{k} {v}" for k, v in settings.items()) + ")"
+                    )
+                    out.append((label, m, settings))
     return out
 
 
@@ -174,7 +186,10 @@ def run_eval(recall, questions: list[Question], modes=("keyword", "semantic", "h
         res = ModeResult(label)
         for q in questions:
             t0 = time.perf_counter()
-            hits, warnings = recall.search(q.q, k=k, mode=mode, sources=q.sources)
+            try:
+                hits, warnings = recall.search(q.q, k=k, mode=mode, sources=q.sources)
+            except (EmbedderError, ValueError) as e:  # one question that cannot be searched is a degraded row, not the end
+                hits, warnings = [], [f"the search failed: {e}"]
             ms = (time.perf_counter() - t0) * 1000
             rank, got = None, set()
             for i, h in enumerate(hits, 1):
@@ -182,10 +197,10 @@ def run_eval(recall, questions: list[Question], modes=("keyword", "semantic", "h
                 if t and rank is None:
                     rank = i
                 got |= t
-            total = len(q.relevant) + len(q.contains)
+            found = len([t for t in got if not t.startswith("contains:")]) + any(t.startswith("contains:") for t in got)
             res.per_question[q.id] = {
                 "rank": rank,
-                "recall": len(got) / total,
+                "recall": found / (len(q.relevant) + bool(q.contains)),
                 "ms": ms,
                 "refs": [h.ref for h in hits],
                 "warnings": list(warnings),
@@ -204,6 +219,36 @@ def bootstrap_mrr(res: ModeResult, rounds: int = 2000, seed: int = 7) -> tuple[f
     rng = random.Random(seed)
     means = sorted(sum(rng.choices(rr, k=len(rr))) / len(rr) for _ in range(rounds))
     return means[int(rounds * 0.025)], means[int(rounds * 0.975) - 1]
+
+
+def paired_mrr(a: ModeResult, b: ModeResult, rounds: int = 2000, seed: int = 7) -> tuple[float, float, float]:
+    """The difference in MRR between a and b on the same questions, with a 95% interval from resampling
+    the questions (paired: each round takes both answers to a question)."""
+    ids = [qid for qid in a.per_question if qid in b.per_question]
+    if not ids:
+        return 0.0, 0.0, 0.0
+
+    def rr(v):
+        return 1 / v["rank"] if v["rank"] else 0.0
+
+    d = [rr(a.per_question[i]) - rr(b.per_question[i]) for i in ids]
+    rng = random.Random(seed)
+    means = sorted(sum(rng.choices(d, k=len(d))) / len(d) for _ in range(rounds))
+    return sum(d) / len(d), means[int(rounds * 0.025)], means[int(rounds * 0.975) - 1]
+
+
+def holm(ps: list[float]) -> list[float]:
+    """Holm's adjustment: with m comparisons, a p-value has to be small for each of them at once."""
+    order = sorted(range(len(ps)), key=lambda i: ps[i])
+    out, running = [1.0] * len(ps), 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (len(ps) - rank) * ps[i]))
+        out[i] = running
+    return out
+
+
+def fmt_p(p: float) -> str:
+    return "< 0.001" if p < 0.001 else f"{p:.2g}"
 
 
 def paired(a: ModeResult, b: ModeResult, cut: int = 3) -> tuple[int, int, float]:
@@ -243,20 +288,31 @@ def report_markdown(
         out.append(f"| {m} | {cells} | {lo:.2f}-{hi:.2f} |")
     last = reference if reference in results else modes[-1]
     cut = 3 if k >= 3 else 1
-    if len(modes) > 1:
-        out += ["", f"{last} against each, question by question (hit@{cut}):", ""]
-        for m in modes:
-            if m == last:
-                continue
-            wins, losses, p = paired(results[last], results[m], cut)
-            out.append(f"- {m}: {last} finds {wins} it misses, misses {losses} it finds (McNemar p = {p:.2f})")
+    others = [m for m in modes if m != last]
+    if others:
+        tests = [paired(results[last], results[m], cut) for m in others]
+        adjusted = holm([p for _, _, p in tests])
+        many = len(others) > 1
+        out += ["", f"{last} against each, question by question (hit@{cut}; MRR difference with its 95% interval):", ""]
+        for m, (wins, losses, p), adj in zip(others, tests, adjusted):
+            d, lo, hi = paired_mrr(results[last], results[m])
+            holm_note = f", {fmt_p(adj)} after Holm" if many else ""
+            out.append(
+                f"- {m}: {last} finds {wins} it misses, misses {losses} it finds (McNemar p = {fmt_p(p)}{holm_note}); "
+                f"MRR {d:+.2f} ({lo:+.2f} to {hi:+.2f})"
+            )
     tags = sorted({t for q in questions for t in q.tags})
     if tags:
         cut = "hit@3" if "hit@3" in first else next(iter(first))
-        out += ["", f"{cut} by tag:", "", "| tag | n | " + " | ".join(modes) + " |", "|---" * (len(modes) + 2) + "|"]
+        shown = modes
+        if len(modes) > 6:
+            # a sweep: the single lists, the configured setting and the best one, not twenty columns
+            best = max(modes, key=lambda m: results[m].metrics(k=k)["mrr"])
+            shown = [m for m in modes if " (" not in m or m in (last, best)]
+        out += ["", f"{cut} by tag:", "", "| tag | n | " + " | ".join(shown) + " |", "|---" * (len(shown) + 2) + "|"]
         for t in tags:
             ids = {q.id for q in questions if t in q.tags}
-            out.append(f"| {t} | {len(ids)} | " + " | ".join(f"{results[m].metrics(ids, k)[cut]:.2f}" for m in modes) + " |")
+            out.append(f"| {t} | {len(ids)} | " + " | ".join(f"{results[m].metrics(ids, k)[cut]:.2f}" for m in shown) + " |")
     misses = [q for q in questions if results[last].per_question[q.id]["rank"] is None]
     if misses:
         out += ["", f"Not found by {last} in the first {k}:"]
@@ -283,11 +339,54 @@ def parse_gate(g: str) -> tuple[str, float]:
     return name.strip(), number
 
 
-def check_gates(results: dict[str, ModeResult], gates: list[str], k: int = 10) -> list[str]:
-    """Gates like "hit@3=0.8" (on hybrid, or the last mode) or "keyword.mrr=0.5". Returns failures. A
-    gate on a mode whose searches came back with warnings fails: it did not measure what it says."""
+def from_json(data: dict) -> dict[str, ModeResult]:
+    """The results of an earlier run, from its `--json`."""
+    out = {}
+    for label, m in (data.get("modes") or {}).items():
+        res = ModeResult(label)
+        res.per_question = {qid: {"recall": 0.0, "ms": 0.0, **v} for qid, v in (m.get("questions") or {}).items()}
+        out[label] = res
+    return out
+
+
+def against_baseline(results: dict[str, ModeResult], baseline: dict[str, ModeResult], cut: int = 3) -> dict[str, dict]:
+    """Per mode in both runs: the questions found in the first `cut` before and not now (lost), the reverse
+    (gained), the McNemar p-value and the MRR difference."""
+    out = {}
+    for m in results:
+        if m not in baseline:
+            continue
+        now, before = results[m].per_question, baseline[m].per_question
+
+        def hit(v):
+            return bool(v and v.get("rank") and v["rank"] <= cut)
+
+        lost = [q for q in now if hit(before.get(q)) and not hit(now[q])]
+        gained = [q for q in now if hit(now[q]) and not hit(before.get(q))]
+        _, _, p = paired(results[m], baseline[m], cut)
+        d, lo, hi = paired_mrr(results[m], baseline[m])
+        out[m] = {"lost": lost, "gained": gained, "p": p, "mrr": (d, lo, hi)}
+    return out
+
+
+def baseline_markdown(diff: dict[str, dict], cut: int = 3) -> str:
+    out = ["", f"Against the baseline, question by question (hit@{cut}):", ""]
+    for m, d in diff.items():
+        mrr, lo, hi = d["mrr"]
+        out.append(
+            f"- {m}: lost {len(d['lost'])}, gained {len(d['gained'])} (McNemar p = {fmt_p(d['p'])}); MRR {mrr:+.2f} ({lo:+.2f} to {hi:+.2f})"
+        )
+        if d["lost"]:
+            out.append(f"  lost: {', '.join(d['lost'])}")
+    return "\n".join(out)
+
+
+def check_gates(results: dict[str, ModeResult], gates: list[str], k: int = 10, default: str | None = None) -> list[str]:
+    """Gates like "hit@3=0.8" (on `default`: hybrid as configured; else hybrid, or the last mode) or
+    "keyword.mrr=0.5". Returns failures. A gate on a mode whose searches came back with warnings fails: it
+    did not measure what it says."""
     failures = []
-    default_mode = "hybrid" if "hybrid" in results else list(results)[-1]
+    default_mode = default if default in results else "hybrid" if "hybrid" in results else list(results)[-1]
     known = sorted(results, key=len, reverse=True)
     for g in gates:
         name, value = parse_gate(g)

@@ -54,8 +54,8 @@ jobs:
       - name: The installed command runs
         run: ai-recall --version
       # no test calls a model or the network beyond a local stub server
-      - name: Tests, with coverage (fails under 85%)
-        run: python -m pytest --cov=ai_recall --cov-report=term-missing:skip-covered --cov-fail-under=85
+      - name: Tests, with coverage of lines and branches (fails under 88%)
+        run: python -m pytest --cov=ai_recall --cov-branch --cov-report=term-missing:skip-covered --cov-fail-under=88
       - name: Publication guard (English only, no personal data)
         run: python scripts/check_public.py
       # the demo's vectors were recorded once from bge-m3: this replays them, so the README's numbers are

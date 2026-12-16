@@ -158,10 +158,10 @@ def test_fts_query_quotes_terms_and_keeps_phrases():
 def test_common_terms_are_dropped_unless_nothing_would_be_left():
     from ai_recall.search import common_terms
 
-    counts = {"the": 90, "how": 40, "vault": 3}
-    assert common_terms(["the", "how", "vault"], counts, 100) == {"the", "how"}
-    assert common_terms(["the", "how"], counts, 100) == set()
-    assert common_terms(["the"], {"the": 4}, 10) == set(), "a tiny index drops nothing below the floor"
+    counts = {"the": 9000, "how": 4000, "vault": 3}
+    assert common_terms(["the", "how", "vault"], counts, 10000) == {"the", "how"}
+    assert common_terms(["the", "how"], counts, 10000) == set()
+    assert common_terms(["fleet", "vault"], {"fleet": 40}, 60) == set(), "a small index drops nothing: it would lose words and buy no speed"
 
 
 def test_a_snippet_without_matching_lines_skips_the_heading():

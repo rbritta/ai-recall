@@ -154,7 +154,19 @@ def cmd_serve(args) -> int:
 
 
 def cmd_eval(args) -> int:
-    from .evaluate import check_gates, configured, load_questions, missing_targets, parse_gate, report_markdown, run_eval, variants
+    from .evaluate import (
+        against_baseline,
+        baseline_markdown,
+        check_gates,
+        configured,
+        from_json,
+        load_questions,
+        missing_targets,
+        parse_gate,
+        report_markdown,
+        run_eval,
+        variants,
+    )
 
     questions = load_questions(args.questions)
     modes = _choices(args.modes, MODES, "--modes")
@@ -165,8 +177,24 @@ def cmd_eval(args) -> int:
         raise ValueError(f"--alpha: numbers from 0 to 1, comma separated, e.g. 0.3,0.6; not {args.alpha!r}") from None
     if alphas and not all(0 <= a <= 1 for a in alphas):
         raise ValueError(f"--alpha: numbers from 0 to 1, not {args.alpha!r}")
+    try:
+        rrf_ks = [int(v) for v in args.rrf_k.split(",")] if args.rrf_k else None
+    except ValueError:
+        raise ValueError(f"--rrf-k: whole numbers of 1 or more, comma separated, e.g. 2,10,60; not {args.rrf_k!r}") from None
+    if rrf_ks and not all(v >= 1 for v in rrf_ks):
+        raise ValueError(f"--rrf-k: whole numbers of 1 or more, not {args.rrf_k!r}")
+    if rrf_ks and fusions and "rrf" not in fusions:
+        raise ValueError("--rrf-k is the constant of rank fusion: add rrf to --fusion")
     for g in args.gate or []:
         parse_gate(g)  # a malformed gate fails before the eval runs, not after it
+    if args.max_lost is not None and not args.baseline:
+        raise ValueError("--max-lost counts questions lost against a baseline: give --baseline too")
+    baseline = None
+    if args.baseline:
+        try:
+            baseline = from_json(json.loads(Path(args.baseline).read_text(encoding="utf-8")))
+        except (OSError, ValueError, AttributeError) as e:
+            raise ValueError(f"--baseline {args.baseline}: not the --json of an earlier eval ({e})") from None
     r = _recall(args)
     try:
         if not r.embedder.enabled:
@@ -177,19 +205,39 @@ def cmd_eval(args) -> int:
             if not modes:
                 raise ValueError("nothing left to measure: semantic needs an embedder; add keyword or hybrid to --modes")
         missing = missing_targets(r, questions)
-        entries = variants(modes, fusions, alphas)
+        entries = variants(modes, fusions, alphas, rrf_ks)
         reference = configured(entries, r)
         results = run_eval(r, questions, modes=entries, k=args.k)
     finally:
         r.close()
+    cut = 3 if args.k >= 3 else 1
+    diff = against_baseline(results, baseline, cut) if baseline else {}
+    if baseline and not diff:
+        raise ValueError(f"--baseline {args.baseline}: it measured none of the modes run now ({', '.join(baseline) or 'none'})")
     if args.json:
         out = {m: {"metrics": res.metrics(k=args.k), "questions": res.per_question} for m, res in results.items()}
-        print(json.dumps({"modes": out, "missing_targets": missing}, ensure_ascii=False, indent=2))
+        doc = {"modes": out, "reference": reference, "missing_targets": missing}
+        if diff:
+            doc["baseline"] = {
+                m: {"lost": d["lost"], "gained": d["gained"], "p": d["p"], "mrr_difference": d["mrr"]} for m, d in diff.items()
+            }
+        print(json.dumps(doc, ensure_ascii=False, indent=2))
     else:
-        print(report_markdown(results, questions, k=args.k, missing=missing, reference=reference))
+        print(
+            report_markdown(results, questions, k=args.k, missing=missing, reference=reference)
+            + (baseline_markdown(diff, cut) if diff else "")
+        )
     for line in missing:
         print(f"not in the index: {line}", file=sys.stderr)
-    failures = check_gates(results, args.gate or [], k=args.k)
+    failures = check_gates(results, args.gate or [], k=args.k, default=reference)
+    if args.max_lost is not None:
+        failures += [
+            f"{m}: lost {len(d['lost'])} question(s) against the baseline, more than {args.max_lost}"
+            for m, d in diff.items()
+            if len(d["lost"]) > args.max_lost
+        ]
+    if missing and (args.gate or args.max_lost is not None):
+        failures.append(f"{len(missing)} target(s) are not in the index, so their questions cannot pass")
     for f in failures:
         print(f"gate failed: {f}", file=sys.stderr)
     return 1 if failures else 0
@@ -260,11 +308,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("eval", parents=[common], help="measure retrieval on a questions file")
     s.add_argument("questions")
-    s.add_argument("--modes", default="keyword,semantic,hybrid")
-    s.add_argument("-k", type=int, default=10)
-    s.add_argument("--gate", action="append", metavar="METRIC=VALUE", help="fail below this, e.g. hit@3=0.8 or keyword.mrr=0.5")
+    s.add_argument("--modes", default="keyword,semantic,hybrid", help="the modes to measure, comma separated (default: all three)")
+    s.add_argument(
+        "-k", type=int, default=10, help="how many hits each search returns; a target found lower counts as a miss (default: 10)"
+    )
+    s.add_argument(
+        "--gate",
+        action="append",
+        metavar="METRIC=VALUE",
+        help="fail below this, e.g. hit@3=0.8 (hybrid at the configured settings) or keyword.mrr=0.5; repeat for more",
+    )
     s.add_argument("--fusion", help="measure hybrid with these fusions, e.g. convex,rrf")
     s.add_argument("--alpha", help="measure hybrid with these weights for meaning, e.g. 0.3,0.5,0.7")
+    s.add_argument("--rrf-k", help="measure rank fusion with these constants, e.g. 2,10,60")
+    s.add_argument("--baseline", metavar="FILE", help="the --json of an earlier run: list the questions each mode lost and gained since")
+    s.add_argument("--max-lost", type=int, metavar="N", help="with --baseline, fail when a mode lost more than N questions at hit@3")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_eval)
     return p
