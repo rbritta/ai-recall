@@ -197,7 +197,7 @@ class Server:
                     result["structuredContent"] = for_model(doc)
                 return result
             if name == "list_sources":
-                rows = self.recall.list_sources()
+                rows = self.recall.list_sources(removed=False)
                 text = (
                     "\n".join(
                         f"- {r['name']} ({r['kind']}{', live' if r['live'] else ''}): {r['docs']} documents, {r['chunks']} passages"

@@ -326,7 +326,10 @@ class Recall:
         from the start when the ref has no fragment."""
         source, key, frag = parse_ref(ref)
         src = self.sources.get(source)
-        if src is not None and src.live:
+        # what the configuration no longer names is not served, even while its passages wait for `sync --prune`
+        if src is None:
+            raise NotFound(f"{ref}: no source {source!r} in the configuration; known: {', '.join(self.sources) or 'none'}")
+        if src.live:
             opener = getattr(src, "open", None)
             doc = opener(key) if callable(opener) else None
             if doc is None:
@@ -395,7 +398,9 @@ class Recall:
 
     # sources --------------------------------------------------------------------------------------
 
-    def list_sources(self) -> list[dict]:
+    def list_sources(self, removed: bool = True) -> list[dict]:
+        """Every configured source, and with `removed` the ones still in the index but no longer configured
+        (searched and opened by nobody; `sync --prune` deletes them)."""
         stats = self.store.stats()
         out = []
         for name, src in self.sources.items():
@@ -411,7 +416,7 @@ class Recall:
                     "last_indexed": iso(s.get("last_indexed")),
                 }
             )
-        for name in set(stats) - set(self.sources):
+        for name in sorted(set(stats) - set(self.sources)) if removed else ():
             out.append(
                 {
                     "name": name,
