@@ -48,3 +48,35 @@ def test_a_single_huge_line_is_cut_by_characters():
 def test_records_have_no_lines_and_empty_text_has_no_chunks():
     assert chunk_text("hello there", "record")[0].start_line is None
     assert chunk_text("   \n  ", "markdown") == []
+
+
+def test_a_paragraph_on_one_line_is_cut_between_sentences_and_keeps_its_heading():
+    sentences = [f"Clause{i} says the warranty covers part {i} of each robot for two years." for i in range(40)]
+    text = "# Terms\n\n" + " ".join(sentences) + "\n"
+    chunks = chunk_markdown(text, max_chars=500)
+    assert chunks[0].text.startswith("# Terms\n\nClause0"), "the heading goes with the text under it"
+    for c in chunks:
+        assert len(c.text) <= 500
+        assert c.text.rstrip().endswith("years."), "cut at the end of a sentence, never inside a word"
+    words = " ".join(c.text for c in chunks).split()
+    assert sum(w.startswith("Clause") for w in words) == 40
+
+
+def test_a_line_with_no_sentence_end_is_cut_between_words():
+    line = " ".join(f"word{i}" for i in range(400))
+    chunks = chunk_text(line, "text", max_chars=300)
+    assert all(len(c.text) <= 300 for c in chunks)
+    assert " ".join(c.text for c in chunks).split() == line.split()
+
+
+def test_lines_are_counted_like_an_editor_counts_them():
+    text = "first\x0cstill first\nsecond still second\r\nthird\rfourth\n\nsixth\n"
+    chunks = chunk_text(text, "text", max_chars=1000)
+    assert [(c.start_line, c.end_line) for c in chunks] == [(1, 6)], "sixth is line 6, as an editor shows it"
+
+
+def test_the_title_is_never_a_comment_in_a_code_block():
+    from ai_recall.chunking import first_heading
+
+    assert first_heading("```sh\n# install the deps first\n```\n\n# Deploy guide\n", level=1) == "Deploy guide"
+    assert first_heading("```sh\n# install the deps first\n```\n", level=1) is None

@@ -64,11 +64,6 @@ def load_questions(path: str | Path) -> list[Question]:
     return out
 
 
-def _lines(ref: str):
-    _, _, frag = parse_ref(ref)
-    return (frag[1], frag[2]) if frag and frag[0] == "lines" else None
-
-
 def targets_hit(hit, q: Question) -> set[str]:
     """Which of the question's targets this hit satisfies."""
     found = set()
@@ -79,10 +74,9 @@ def targets_hit(hit, q: Question) -> set[str]:
         if frag is None:
             found.add(r)
         elif frag[0] == "lines":
-            got = _lines(hit.ref)
-            if got and got[0] <= frag[2] and got[1] >= frag[1]:
+            if hit.start_line and hit.start_line <= frag[2] and (hit.end_line or hit.start_line) >= frag[1]:
                 found.add(r)
-        elif frag[0] == "chunk" and hit.ref.endswith(f"#c{frag[1]}"):
+        elif frag[0] == "chunk" and hit.ord == frag[1]:
             found.add(r)
     text = fold(hit.text)
     for c in q.contains:

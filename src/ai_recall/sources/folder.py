@@ -9,19 +9,27 @@
     max_bytes = 2000000                      # bigger files are skipped
     max_age_days = 3                         # optional: only files changed in the last 3 days
 
+Patterns are paths from the folder, with case ignored: `*` and `?` stay within one folder, `**` crosses
+folders (`**/` also matches none). So `*.md` is the files at the top, `notes/*.md` the ones in notes, and
+`**/*.md` all of them; `**/*.tmp` in `exclude` leaves out .tmp files everywhere.
+
 A file changes when its size or modification time does. With `max_age_days`, older files leave the
-index: useful for daily logs whose content is later rolled into another file that is indexed too. Markdown (.md, .markdown) is cut at headings,
-.log files line by line, the rest at blank lines. Files that look binary are skipped.
+index: useful for daily logs whose content is later rolled into another file that is indexed too.
+Markdown (.md, .markdown, .mdx) is cut at headings, the rest at blank lines, then at lines. UTF-8 and
+UTF-16 with a byte order mark are read; files that look binary are left out. A document's time is the
+file's modification time, which a fresh `git clone` sets to the time of the clone.
 """
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import time
-from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 
+from ..chunking import first_heading
 from ..config import ConfigError, resolve_path
 from . import Document, Source
 
@@ -66,12 +74,53 @@ CODE = {
     ".yml",
     ".xml",
 }
-H1 = re.compile(r"^#\s+(.+?)\s*#*\s*$", re.M)
+
+
+@lru_cache(maxsize=256)
+def glob_regex(pattern: str) -> re.Pattern:
+    """A path pattern as a regex: * and ? within one folder, ** across folders, [...] a set; case ignored."""
+    p = pattern.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    out, i = [], 0
+    while i < len(p):
+        c = p[i]
+        if p.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif p.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif c == "*":
+            out.append("[^/]*")
+            i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[" and "]" in p[i + 2 :]:
+            end = p.index("]", i + 2)
+            body = p[i + 1 : end]
+            out.append("[" + ("^" + body[1:] if body.startswith("!") else body.replace("\\", "\\\\")) + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    return re.compile("".join(out), re.IGNORECASE | re.DOTALL)
 
 
 def _matches(rel: str, patterns: list[str]) -> bool:
-    # fnmatch's * also crosses "/", so "**/*.md" works at any depth once a leading "/" is added
-    return any(fnmatchcase(rel, p) or fnmatchcase("/" + rel, p) for p in patterns)
+    return any(glob_regex(p).fullmatch(rel) for p in patterns)
+
+
+def decode(raw: bytes) -> str | None:
+    """The text of a file: UTF-8, or UTF-16 with a byte order mark; None when it looks binary."""
+    if raw.startswith(codecs.BOM_UTF8):
+        return raw[len(codecs.BOM_UTF8) :].decode("utf-8", "replace")
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", "replace")
+    if b"\0" in raw[:4096]:
+        return None
+    return raw.decode("utf-8", "replace")
 
 
 class FolderSource(Source):
@@ -89,6 +138,7 @@ class FolderSource(Source):
         self.min_mtime = None if age is None else time.time() - float(age) * 86400
         # without "**", a pattern says how deep files can be: do not walk below that
         self.max_depth = None if any("**" in p for p in self.include) else max(p.count("/") for p in self.include)
+        self.too_big = 0
 
     def describe(self):
         return f"folder {self.path}"
@@ -108,14 +158,21 @@ class FolderSource(Source):
                     yield rel, Path(folder) / f
 
     def scan(self):
+        self.too_big = 0
         for rel, full in self._files():
             try:
                 st = full.stat()
             except OSError:
                 continue
-            if st.st_size > self.max_bytes or (self.min_mtime is not None and st.st_mtime < self.min_mtime):
+            if self.min_mtime is not None and st.st_mtime < self.min_mtime:
+                continue
+            if st.st_size > self.max_bytes:
+                self.too_big += 1
                 continue
             yield rel, f"{st.st_size}:{st.st_mtime_ns}"
+
+    def notes(self) -> list[str]:
+        return [f"{self.too_big} file(s) over max_bytes ({self.max_bytes}) left out"] if self.too_big else []
 
     def load(self, key):
         full = self.path / key
@@ -124,16 +181,12 @@ class FolderSource(Source):
             raw = full.read_bytes()
         except OSError:
             return None
-        if b"\0" in raw[:4096]:
+        text = decode(raw)
+        if text is None:
             return None
-        text = raw.decode("utf-8", "replace")
         ext = full.suffix.lower()
         kind = "markdown" if ext in MARKDOWN else "log" if ext in LOGS else "code" if ext in CODE else "text"
-        title = full.name
-        if kind == "markdown":
-            m = H1.search(text[:4000])
-            if m:
-                title = m.group(1).strip()
+        title = (first_heading(text[:8000], level=1) if kind == "markdown" else None) or full.name
         return Document(
             key=key,
             text=text,

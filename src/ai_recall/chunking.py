@@ -3,7 +3,10 @@
 A chunk keeps the lines it came from, so a result can be cited as `file.md#L10-L24` and opened there.
 Markdown is cut at headings first, and each chunk carries its heading path ("Setup > Install"), which
 helps both kinds of search. Everything else is cut at blank lines, then at lines, packed up to
-`max_chars`. A single line longer than that is cut by characters.
+`max_chars`. A single line longer than that (a paragraph written on one line) is cut at the end of a
+sentence, or else between words; its parts share the line, so they are cited as `#c3`, `#c4`.
+
+Lines are counted the way editors and git count them: at "\\n", "\\r\\n" and "\\r", and nowhere else.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ MAX_CHARS = 1200
 CHUNKER_VERSION = 2  # a change in how text is cut makes every document be read again
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
+SENTENCE_END = re.compile(r"[.!?;:][\"')\]]*\s")
 
 
 @dataclass
@@ -23,6 +27,11 @@ class Chunk:
     heading: str = ""
     start_line: int | None = None
     end_line: int | None = None
+
+
+def split_lines(text: str) -> list[str]:
+    """Lines as editors number them (str.splitlines also breaks at form feeds and U+2028)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def chunk_text(text: str, kind: str = "text", max_chars: int = MAX_CHARS) -> list[Chunk]:
@@ -34,8 +43,21 @@ def chunk_text(text: str, kind: str = "text", max_chars: int = MAX_CHARS) -> lis
     if kind == "record":
         if len(text) <= max_chars:
             return [Chunk(text.strip())]
-        return [Chunk(c.text) for c in _pack(_blocks(text.splitlines(), 1), max_chars)]
-    return _pack(_blocks(text.splitlines(), 1), max_chars)
+        return [Chunk(c.text) for c in _pack(_blocks(split_lines(text), 1), max_chars)]
+    return _pack(_blocks(split_lines(text), 1), max_chars)
+
+
+def first_heading(text: str, level: int | None = None) -> str | None:
+    """The first markdown heading (of `level`, if given) outside code fences."""
+    in_fence = False
+    for line in split_lines(text):
+        if FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        m = None if in_fence else HEADING.match(line)
+        if m and (level is None or len(m.group(1)) == level):
+            return m.group(2).strip()
+    return None
 
 
 def chunk_markdown(text: str, max_chars: int = MAX_CHARS) -> list[Chunk]:
@@ -47,7 +69,7 @@ def chunk_markdown(text: str, max_chars: int = MAX_CHARS) -> list[Chunk]:
         # a heading with nothing under it is not a chunk: its title lives on in the next heading path
         return any(s.strip() for s in (lines[1:] if opened else lines))
 
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(split_lines(text), 1):
         if FENCE.match(line):
             in_fence = not in_fence
         m = None if in_fence else HEADING.match(line)
@@ -88,55 +110,50 @@ def _blocks(lines: list[str], first: int):
         yield run_start, run
 
 
-def _pack(blocks, max_chars: int) -> list[Chunk]:
-    out: list[Chunk] = []
-    parts: list[str] = []
-    size, start, end = 0, None, None
-
-    def flush():
-        nonlocal parts, size, start, end
-        if parts:
-            out.append(Chunk("\n\n".join(parts), start_line=start, end_line=end))
-        parts, size, start, end = [], 0, None, None
-
+def _units(blocks, max_chars: int):
+    """What packing works with: (text, line, joiner). A block that fits is one unit; a bigger one is its
+    lines, and a line bigger than a chunk is its pieces. The joiner goes in front of a unit that does not
+    start a chunk: a blank line between blocks, a newline between lines, a space between pieces."""
     for first, lines in blocks:
         text = "\n".join(lines)
-        if len(text) > max_chars:
-            flush()
-            out.extend(_split_lines(first, lines, max_chars))
+        if len(text) <= max_chars:
+            yield text, first, first + len(lines) - 1, "\n\n"
             continue
-        if parts and size + len(text) + 2 > max_chars:
-            flush()
-        if not parts:
-            start = first
-        parts.append(text)
-        size += len(text) + 2
-        end = first + len(lines) - 1
-    flush()
+        for i, line in enumerate(lines):
+            joiner = "\n\n" if i == 0 else "\n"
+            for j, piece in enumerate(_pieces(line, max_chars)):
+                yield piece, first + i, first + i, joiner if j == 0 else " "
+
+
+def _pieces(line: str, max_chars: int) -> list[str]:
+    """A line cut to fit: at the last sentence end in the second half of the room, else at the last space,
+    else (a line with no spaces) by characters."""
+    out, rest = [], line
+    while len(rest) > max_chars:
+        room = rest[: max_chars + 1]
+        ends = [m.end() for m in SENTENCE_END.finditer(room) if m.end() > max_chars // 2]
+        cut = ends[-1] if ends else room.rfind(" ")
+        if cut <= max_chars // 4:
+            cut = max_chars
+        out.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip()
+    if rest:
+        out.append(rest)
     return out
 
 
-def _split_lines(first: int, lines: list[str], max_chars: int) -> list[Chunk]:
+def _pack(blocks, max_chars: int) -> list[Chunk]:
     out: list[Chunk] = []
-    buf: list[str] = []
-    size, start = 0, first
-    for i, line in enumerate(lines):
-        n = first + i
-        if len(line) > max_chars:
-            if buf:
-                out.append(Chunk("\n".join(buf), start_line=start, end_line=n - 1))
-                buf, size = [], 0
-            for at in range(0, len(line), max_chars):
-                out.append(Chunk(line[at : at + max_chars], start_line=n, end_line=n))
-            start = n + 1
-            continue
-        if buf and size + len(line) + 1 > max_chars:
-            out.append(Chunk("\n".join(buf), start_line=start, end_line=n - 1))
-            buf, size = [], 0
-        if not buf:
-            start = n
-        buf.append(line)
-        size += len(line) + 1
-    if buf:
-        out.append(Chunk("\n".join(buf), start_line=start, end_line=first + len(lines) - 1))
+    text, start, end = "", None, None
+    for unit, first, last, joiner in _units(blocks, max_chars):
+        if text and len(text) + len(joiner) + len(unit) > max_chars:
+            out.append(Chunk(text, start_line=start, end_line=end))
+            text = ""
+        if not text:
+            text, start = unit, first
+        else:
+            text += joiner + unit
+        end = last
+    if text:
+        out.append(Chunk(text, start_line=start, end_line=end))
     return out

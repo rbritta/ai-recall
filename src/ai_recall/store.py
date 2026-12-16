@@ -265,6 +265,11 @@ class Store:
             (chunk_id,),
         ).fetchone()
 
+    def lines_shared(self, doc_id: int, start: int, end: int) -> bool:
+        """Whether more than one passage of a document has these lines (the parts of one long line)."""
+        q = "SELECT COUNT(*) FROM chunks WHERE doc_id=? AND start_line=? AND end_line=?"
+        return self.db.execute(q, (doc_id, start, end)).fetchone()[0] > 1
+
     def doc(self, source: str, key: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM docs WHERE source=? AND key=?", (source, key)).fetchone()
 

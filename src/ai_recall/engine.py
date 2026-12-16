@@ -338,8 +338,9 @@ class Recall:
         uri = row["uri"]
         if uri.startswith("file:") and start:
             uri = f"{uri}#L{start}"
+        shared = bool(start) and self.store.lines_shared(row["doc_id"], start, end)
         return Hit(
-            ref=make_ref(row["source"], row["key"], start, end, row["ord"]),
+            ref=make_ref(row["source"], row["key"], start, end, row["ord"], by_chunk=shared),
             source=row["source"],
             key=row["key"],
             title=row["title"],
@@ -351,6 +352,9 @@ class Recall:
             time=row["time"],
             uri=uri,
             ranks=ranks,
+            start_line=start,
+            end_line=end,
+            ord=row["ord"],
         )
 
     # open -----------------------------------------------------------------------------------------
@@ -404,6 +408,7 @@ class Recall:
             parts.append(c)
             size += len(c["text"])
         out_chunks = []
+        spans = [(c["start_line"], c["end_line"]) for c in chunks]
         for c in parts:
             loc = (
                 (f"L{c['start_line']}" if c["start_line"] == c["end_line"] else f"L{c['start_line']}-L{c['end_line']}")
@@ -412,7 +417,9 @@ class Recall:
             )
             out_chunks.append(
                 {
-                    "ref": make_ref(source, key, c["start_line"], c["end_line"], c["ord"]),
+                    "ref": make_ref(
+                        source, key, c["start_line"], c["end_line"], c["ord"], by_chunk=spans.count((c["start_line"], c["end_line"])) > 1
+                    ),
                     "location": loc,
                     "heading": c["heading"],
                     "text": c["text"],

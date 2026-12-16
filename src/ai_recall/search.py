@@ -70,11 +70,15 @@ def common_terms(terms: list[str], counts: dict[str, int], total: int, share: fl
     return set() if common >= set(terms) else common
 
 
-def make_ref(source: str, key: str, start: int | None = None, end: int | None = None, ord_: int | None = None) -> str:
+def make_ref(
+    source: str, key: str, start: int | None = None, end: int | None = None, ord_: int | None = None, by_chunk: bool = False
+) -> str:
+    """source:key#L10-L24 for a passage with lines; #c3 for the third passage when it has none, or when
+    its lines are shared with another passage (`by_chunk`: the parts of one long line)."""
     base = f"{source}:{key}"
-    if start:
+    if start and not by_chunk:
         return f"{base}#L{start}" if not end or end == start else f"{base}#L{start}-L{end}"
-    if ord_ and ord_ > 1:
+    if ord_ and (ord_ > 1 or by_chunk):
         return f"{base}#c{ord_}"
     return base
 
@@ -135,6 +139,10 @@ class Hit:
     time: float | None = None
     uri: str = ""
     ranks: dict = field(default_factory=dict)
+    scores: dict = field(default_factory=dict)  # each list's own score: BM25, cosine, a live source's
+    start_line: int | None = None
+    end_line: int | None = None
+    ord: int | None = None
 
     def to_dict(self, with_text: bool = True) -> dict:
         d = {

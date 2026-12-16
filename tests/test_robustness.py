@@ -267,3 +267,50 @@ def test_a_slack_export_and_an_empty_glob(tmp_path):
         assert "none: no documents (check its path and patterns)" in rep.notes
     finally:
         r.close()
+
+
+def test_folder_patterns_stay_in_their_folder_and_ignore_case(tmp_path):
+    from ai_recall.sources.folder import glob_regex
+
+    assert glob_regex("*.md").fullmatch("top.md") and not glob_regex("*.md").fullmatch("secret/pay.md")
+    assert glob_regex("**/*.md").fullmatch("top.md") and glob_regex("**/*.md").fullmatch("a/b/c.MD")
+    assert glob_regex("sub/*.txt").fullmatch("sub/a.txt") and not glob_regex("sub/*.txt").fullmatch("sub/x/a.txt")
+    assert glob_regex("archive/**").fullmatch("archive/") and glob_regex("notes/[!_]*.md").fullmatch("notes/a.md")
+    assert not glob_regex("notes/[!_]*.md").fullmatch("notes/_draft.md")
+
+    write(tmp_path / "f", {"top.md": "top", "secret/pay.md": "salary", "sub/a.txt": "sub text", "PLAN.MD": "the plan"})
+    r = recall_for(tmp_path, [{"name": "f", "kind": "folder", "path": "f", "include": ["*.md", "sub/*.txt"]}])
+    try:
+        r.sync()
+        assert sorted(s for (s,) in r.store.db.execute("SELECT key FROM docs")) == ["PLAN.MD", "sub/a.txt", "top.md"]
+    finally:
+        r.close()
+
+
+def test_files_with_a_byte_order_mark_or_in_utf16_are_read(tmp_path):
+    folder = tmp_path / "f"
+    folder.mkdir()
+    (folder / "bom.md").write_bytes("﻿# Deploy guide\n\n## Rollback\n\nRun deployctl rollback.\n".encode("utf-8"))
+    (folder / "wide.txt").write_bytes("Notes saved by PowerShell 5: the backup runs at night.\n".encode("utf-16"))
+    r = recall_for(tmp_path, [{"name": "f", "kind": "folder", "path": "f", "include": ["*.md", "*.txt"]}])
+    try:
+        assert r.sync().added == 2
+        hit = r.search("deployctl", mode="keyword")[0][0]
+        assert (hit.title, hit.heading) == ("Deploy guide", "Deploy guide > Rollback")
+        assert r.search("backup night", mode="keyword")[0][0].key == "wide.txt"
+    finally:
+        r.close()
+
+
+def test_the_parts_of_one_long_line_have_refs_of_their_own(tmp_path):
+    sentences = " ".join(f"Clause{i} covers part {i} of the robot." for i in range(120))
+    write(tmp_path / "f", {"terms.md": "# Terms\n\n" + sentences + "\n"})
+    r = recall_for(tmp_path, [{"name": "f", "kind": "folder", "path": "f"}])
+    try:
+        r.sync()
+        refs = [c["ref"] for c in r.open("f:terms.md", context=0)["chunks"]]
+        assert len(refs) == len(set(refs)) > 2 and refs[1] == "f:terms.md#c2"
+        hit = r.search("Clause77", mode="keyword")[0][0]
+        assert "Clause77" in r.open(hit.ref, context=0)["text"]
+    finally:
+        r.close()
