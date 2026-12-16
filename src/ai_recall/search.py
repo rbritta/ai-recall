@@ -221,8 +221,9 @@ class VectorIndex:
         if not len(rows):
             return []
         q = qvec.astype(np.float32)
-        # a filter that keeps few rows computes only those
-        subset = len(rows) < n // 2
+        # float16 is converted block by block, which costs more than the product: a filter that keeps few
+        # rows converts only those. float32 is faster whole than copied out (the copy costs more than BLAS)
+        subset = self.matrix.dtype == np.float16 and len(rows) < n // 2
         matrix = self.matrix[rows] if subset else self.matrix
         if matrix.dtype == np.float32:
             scores = matrix @ q
