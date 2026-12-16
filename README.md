@@ -141,7 +141,18 @@ A second, private eval runs on a real personal index: 60,000 passages in Portugu
 | hybrid, min-max fusion | 0.62 | 0.75 | 0.78 | 0.68 |
 | hybrid, z-score fusion (default) | 0.62 | 0.75 | 0.81 | 0.69 |
 
-On 32 questions one question is 0.03. Here the three fusions are within a question of each other at every cut (z-score against rank fusion: one question each way at hit@3), and rank fusion, weighted the same way, has the best MRR: the demo's lead of score fusion does not show up on this set. Across weights 0.5 to 0.8 every fusion lands between 0.64 and 0.72 MRR; below 0.5 all of them drop (0.54 to 0.59), because words alone are weak on this data. What holds on both sets is that hybrid is never behind either list alone: against words it is well ahead (8 questions to 1 at hit@3, p = 0.04), against meaning by one question. Real data is also harder: words alone fail on most paraphrases (0.15 at hit@3), and questions asked in one language about text written in another are the hardest kind for everything (0.50 at best).
+By kind of question, at hit@3 (a question can be of two kinds):
+
+| kind | n | words | meaning | hybrid |
+|---|---|---|---|---|
+| exact term or code | 9 | 0.89 | 0.78 | 0.89 |
+| paraphrase | 13 | 0.15 | 0.62 | 0.62 |
+| fact | 5 | 1.00 | 1.00 | 1.00 |
+| asked in another language than the text | 4 | 0.00 | 0.50 | 0.50 |
+| acronym, asked expanded or the other way | 3 | 0.33 | 0.67 | 0.67 |
+| name, recent | 2 | 1.00 | 1.00 | 1.00 |
+
+On 32 questions one question is 0.03. Here the three fusions are within a question of each other at every cut (z-score against rank fusion: one question each way at hit@3), and rank fusion, weighted the same way, has the best MRR: the demo's lead of score fusion does not show up on this set. Across weights 0.5 to 0.8 every fusion lands between 0.64 and 0.72 MRR; below 0.5 all of them drop (0.54 to 0.59), because words alone are weak on this data. What holds on both sets is that hybrid is never behind either list alone: against words it is well ahead (8 questions to 1 at hit@3, p = 0.04), against meaning by one question. Real data is also harder: words alone fail on most paraphrases, and questions asked in one language about text written in another are the hardest kind for everything.
 
 ### An agent on top
 
@@ -278,7 +289,7 @@ A questions file is JSON Lines:
 {"id": "vendor", "q": "who supplies the badges", "contains": ["Acme Badges"], "tags": ["name"]}
 ```
 
-A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains`. The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, compares the last mode with each other one question by question, and lists the searches that came back with warnings: those measured something else than asked, and a gate on their mode fails.
+A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains`. The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, compares hybrid at the configured settings (or, without it, the last mode) with each other mode question by question, and lists the searches that came back with warnings: those measured something else than asked, and a gate on their mode fails.
 
 ## Configuration
 
