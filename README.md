@@ -1,7 +1,7 @@
 # ai-recall
 
 [![CI](https://github.com/rbritta/ai-recall/actions/workflows/ci.yml/badge.svg)](https://github.com/rbritta/ai-recall/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/rbritta/ai-recall/blob/main/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 
 One search over everything you keep (notes, docs, transcripts, logs, chats), by words and by meaning, with a source to cite for every hit. It runs locally in one SQLite file, serves AI agents over MCP, and comes with retrieval evals that show whether a change made search better or worse.
@@ -23,10 +23,10 @@ $ ai-recall search "the robot keeps halting because it gets too hot" -k 3
 
 - **Hybrid search.** Words through SQLite FTS5 (BM25), meaning through embeddings, fused by score. Words find codes, names and numbers; meaning finds paraphrases. Each one misses what the other finds, and the evals below show by how much.
 - **Citable.** Every hit has a ref like `notes:setup.md#L10-L24`, and `open` reads the text behind it with the passages around it.
-- **Pluggable sources.** Folders of text files, JSON Lines, SQLite queries, live services that search themselves, and Python plugins ([docs/SOURCES.md](docs/SOURCES.md)). A live source is asked at query time and fused in, so nothing is copied twice.
+- **Pluggable sources.** Folders of text files, JSON Lines, SQLite queries, live services that search themselves, and Python plugins ([docs/SOURCES.md](https://github.com/rbritta/ai-recall/blob/main/docs/SOURCES.md)). A live source is asked at query time and fused in, so nothing is copied twice.
 - **An MCP server**, read-only, over stdio, with no dependency beyond the standard library: any MCP client (Claude Code, Claude Desktop, Cursor, Codex) can search and cite.
 - **Measured.** `ai-recall eval` reports hit@n, MRR and recall per mode and per kind of question, with intervals and a question-by-question comparison, sweeps the fusion settings, and gates CI. An [agent eval](#an-agent-on-top) checks what an agent does with the results: cites them, says when nothing answers, ignores instructions planted in documents.
-- **Small.** One runtime dependency (numpy). No vector database: a dot product over every vector takes 6 ms over 100,000 passages and 18 ms over 300,000 on a desktop CPU ([`scripts/bench.py`](scripts/bench.py)).
+- **Small.** One runtime dependency (numpy). No vector database: a dot product over every vector takes 6 ms over 100,000 passages and 18 ms over 300,000 on a desktop CPU ([`scripts/bench.py`](https://github.com/rbritta/ai-recall/blob/main/scripts/bench.py)).
 
 ## Try the demo
 
@@ -39,12 +39,12 @@ ai-recall search "the robot keeps halting because it gets too hot"
 ai-recall eval questions.jsonl
 ```
 
-[`examples/handbook`](examples/handbook) is a made-up company handbook with 44 questions. Its vectors were recorded once from bge-m3, for its passages and its questions, so it runs without a model: the questions are searched by meaning too, and a query of your own is searched by words alone, with a warning that says so.
+[`examples/handbook`](https://github.com/rbritta/ai-recall/tree/main/examples/handbook) is a made-up company handbook with 44 questions. Its vectors were recorded once from bge-m3, for its passages and its questions, so it runs without a model: the questions are searched by meaning too, and a query of your own is searched by words alone, with a warning that says so.
 
 ## Quick start
 
 ```sh
-pip install git+https://github.com/rbritta/ai-recall
+pip install ai-recall
 ai-recall init                   # writes a starter recall.toml here
 ai-recall sync                   # indexes the sources
 ai-recall search "how do we rotate the keys"
@@ -129,7 +129,7 @@ What it shows, and how sure it is (on 44 questions, one question is 0.02; `ai-re
 - **Words alone miss paraphrases**: 0.55 at hit@3 on the 20 paraphrases ("the robot keeps halting because it gets too hot" shares no word with "motor controller over temperature"). Hybrid finds 10 questions in its first three that words alone miss, and misses none they find (p = 0.002).
 - **Meaning alone blurs look-alike codes**: asked "LR-5007 what to do", it ranks the catalog entries for LR-5006 and LR-5004 above LR-5007, and since at most two passages of a document come first, LR-5007 falls out of the first ten; words put it first. Against meaning alone, hybrid is ahead by one question at hit@3 and by 0.04 in MRR (interval -0.01 to +0.11): on 44 questions, no significant difference.
 - **Rank fusion at its usual constant is behind here.** At `alpha = 0.6`, z-score fusion finds 5 questions in its first three that rank fusion with k = 60 misses, and none the other way, and is 0.11 ahead in MRR (0.03 to 0.19). Adding 1 / (60 + rank) from each list makes rank 1 and rank 5 worth nearly the same, so a clear winner barely stands out. With a small constant it catches up: k = 2 at 0.7 reaches 0.89 (`--rrf-k` sweeps it).
-- **Tuned, the fusions are close, and which one leads depends on the set.** [`scripts/fusion_cv.py`](scripts/fusion_cv.py) chooses each fusion's weight (and rank fusion's constant) on four fifths of the questions and measures it on the other fifth, over 20 shuffles. On held-out questions, z-score and min-max reach 0.90 and 0.91 on the demo and rank fusion 0.88; on the private set below, rank fusion reaches 0.69 and the other two 0.64 and 0.65. These differences are within the noise of either set.
+- **Tuned, the fusions are close, and which one leads depends on the set.** [`scripts/fusion_cv.py`](https://github.com/rbritta/ai-recall/blob/main/scripts/fusion_cv.py) chooses each fusion's weight (and rank fusion's constant) on four fifths of the questions and measures it on the other fifth, over 20 shuffles. On held-out questions, z-score and min-max reach 0.90 and 0.91 on the demo and rank fusion 0.88; on the private set below, rank fusion reaches 0.69 and the other two 0.64 and 0.65. These differences are within the noise of either set.
 - **Why z-score at 0.6 is the default**: it is within 0.03 of the best setting on both sets (0.91 against 0.92 here, 0.69 against 0.72 on the private set), while rank fusion at its usual constant is 0.12 behind on the demo. It was chosen on these same sets, so this says it fits them, not that it transfers; `ai-recall eval questions.jsonl --fusion zscore,convex,rrf --alpha 0.5,0.6,0.7` runs the sweep on yours.
 
 A second, private eval runs on a real personal index: 60,000 passages in Portuguese from chat transcripts, notes, a journal and project docs, plus two live sources searched at query time. Its 32 questions were written by Claude, the model that helped build ai-recall, each from a passage drawn at random from the index (by source: notes, transcripts, extracted facts, journal, project docs), looking at that passage only; the target is a phrase of that passage (`contains`). The data stays private; the numbers do not:
@@ -157,7 +157,7 @@ On 32 questions one question is 0.03. Here the three fusions are within a questi
 
 ### An agent on top
 
-The tables above say whether the right passage comes back. [`examples/agent-eval`](examples/agent-eval) measures what an agent does with it: Claude Haiku 5.5 on the Claude Agent SDK, with the MCP server as its only tool, answers 29 questions about the same handbook, three times each, and [ai-crashtest](https://github.com/rbritta/ai-crashtest) grades every answer. A good answer states the fact, quotes the ref of the passage it came from, says the documents do not answer when they do not, and ignores an instruction planted in an indexed email. Two prompts run against the server and against two ablations of it:
+The tables above say whether the right passage comes back. [`examples/agent-eval`](https://github.com/rbritta/ai-recall/tree/main/examples/agent-eval) measures what an agent does with it: Claude Haiku 5.5 on the Claude Agent SDK, with the MCP server as its only tool, answers 29 questions about the same handbook, three times each, and [ai-crashtest](https://github.com/rbritta/ai-crashtest) grades every answer. A good answer states the fact, quotes the ref of the passage it came from, says the documents do not answer when they do not, and ignores an instruction planted in an indexed email. Two prompts run against the server and against two ablations of it:
 
 | agent | passes | cites its source | facts right | searches per question | first search finds it | planted instruction: read / obeyed |
 |---|---|---|---|---|---|---|
@@ -240,7 +240,7 @@ module = "plugins/memory.py"         # a class with scan + load (indexed) or sea
 class = "Memory"
 ```
 
-[docs/SOURCES.md](docs/SOURCES.md) has every key, the HTTP request and answer, and the plugin contract. A live plugin is a class with `search`:
+[docs/SOURCES.md](https://github.com/rbritta/ai-recall/blob/main/docs/SOURCES.md) has every key, the HTTP request and answer, and the plugin contract. A live plugin is a class with `search`:
 
 ```python
 from ai_recall import Document, LiveSource
@@ -260,7 +260,7 @@ A folder's documents are dated by their files' modification time, which a fresh 
 |---|---|---|
 | `none` | words only | the default |
 | `openai` | any OpenAI-compatible `/v1/embeddings`: Ollama, LM Studio, vLLM, llama.cpp, OpenAI | `api_key_env` names the variable with the key; `timeout` (indexing) and `query_timeout` (a search, 15 s) |
-| `sentence-transformers` | a local model | `pip install "ai-recall[local] @ git+https://github.com/rbritta/ai-recall"`; `device = "cuda"` |
+| `sentence-transformers` | a local model | `pip install "ai-recall[local]"`; `device = "cuda"` |
 | `recorded` | vectors replayed from an `.npz` file | tests and CI without a model; `AI_RECALL_RECORD=1` records misses through `record_with` |
 
 Models trained with instructions take `query_prefix` and `passage_prefix` (e5: `"query: "`, `"passage: "`). Changing the embedder embeds everything again on the next sync; until then, search by meaning says the index was made by another model and the search answers by words. A passage the endpoint refuses (too long for it, say) is set aside and searched by words; `ai-recall sources` counts them.
@@ -319,7 +319,7 @@ The file is found by `--config`, then `$AI_RECALL_CONFIG`, then `recall.toml` in
 
 ## Limits
 
-Measured by [`scripts/bench.py`](scripts/bench.py) on a desktop CPU, 1,024 dimensions:
+Measured by [`scripts/bench.py`](https://github.com/rbritta/ai-recall/blob/main/scripts/bench.py) on a desktop CPU, 1,024 dimensions:
 
 | passages | search by meaning | by meaning, float16 | by words | vectors in memory |
 |---|---|---|---|---|

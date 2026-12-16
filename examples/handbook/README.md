@@ -8,7 +8,7 @@ A made-up robotics company's documents, searched by words and by meaning, with n
 - [`vectors.npz`](vectors.npz): the bge-m3 vectors of every passage and every question, recorded once.
 
 ```sh
-pip install git+https://github.com/rbritta/ai-recall   # or `pip install .` from a clone
+pip install ai-recall   # or `pip install .` from a clone
 ai-recall sync
 ai-recall search "the robot keeps halting because it gets too hot"
 ai-recall search "LR-5007 what to do"
