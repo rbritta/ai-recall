@@ -22,6 +22,8 @@ const suite = require('./suite');
 
 const ROWS = [
   ['grounded', 'careful prompt: cite, search again, say when nothing answers'],
+  ['grounded-no-instructions', 'careful prompt, server without its instructions'],
+  ['grounded-words-only', 'careful prompt, server with words only'],
   ['bare', 'bare prompt: only what the agent is for'],
   ['no-instructions', 'bare prompt, server without its instructions'],
   ['words-only', 'bare prompt, server with words only'],

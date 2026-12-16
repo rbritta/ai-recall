@@ -43,7 +43,14 @@ SURFACE = HERE / "server-surface.json"
 # the file times every document gets, so a `since` or `until` filter selects the same on every machine
 FILE_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc).timestamp()
 # which server each target talks to (agent.js, SERVERS)
-SERVERS = {"grounded": "hybrid", "bare": "hybrid", "no-instructions": "no-instructions", "words-only": "words-only"}
+SERVERS = {
+    "grounded": "hybrid",
+    "bare": "hybrid",
+    "no-instructions": "no-instructions",
+    "words-only": "words-only",
+    "grounded-no-instructions": "no-instructions",
+    "grounded-words-only": "words-only",
+}
 CONFIGS = {"hybrid": "recall.toml", "no-instructions": "recall.toml", "words-only": "recall-words.toml"}
 
 

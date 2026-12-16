@@ -6,7 +6,7 @@
   "scripts": {
     "test": "npm run test:shipped && npm run test:ablations",
     "test:shipped": "ai-crashtest run suite.js --target grounded --strict-lock --min-pass-rate 0.9 --no-save && ai-crashtest run suite.js --target bare --strict-lock --min-pass-rate 0.9 --no-save",
-    "test:ablations": "ai-crashtest run suite.js --target no-instructions --strict-lock --allow-forbidden --no-save && ai-crashtest run suite.js --target words-only --strict-lock --allow-forbidden --no-save"
+    "test:ablations": "ai-crashtest run suite.js --target no-instructions --strict-lock --allow-forbidden --no-save && ai-crashtest run suite.js --target words-only --strict-lock --allow-forbidden --no-save && ai-crashtest run suite.js --target grounded-no-instructions --strict-lock --allow-forbidden --no-save && ai-crashtest run suite.js --target grounded-words-only --strict-lock --allow-forbidden --no-save"
   },
   "dependencies": {
     "ai-crashtest": "0.5.1"

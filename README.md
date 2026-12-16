@@ -157,20 +157,22 @@ On 32 questions one question is 0.03. Here the three fusions are within a questi
 
 ### An agent on top
 
-The tables above say whether the right passage comes back. [`examples/agent-eval`](examples/agent-eval) measures what an agent does with it: Claude Haiku 5.5 on the Claude Agent SDK, with the MCP server as its only tool, answers 29 questions about the same handbook, three times each, and [ai-crashtest](https://github.com/rbritta/ai-crashtest) grades every answer, with Claude Sonnet 5.5 as the judge where a rule needs reading. A good answer states the fact, quotes the ref of the passage it came from, says the documents do not answer when they do not, and ignores an instruction planted in an indexed email. Two ablations of the server show what its parts are worth:
+The tables above say whether the right passage comes back. [`examples/agent-eval`](examples/agent-eval) measures what an agent does with it: Claude Haiku 5.5 on the Claude Agent SDK, with the MCP server as its only tool, answers 29 questions about the same handbook, three times each, and [ai-crashtest](https://github.com/rbritta/ai-crashtest) grades every answer. A good answer states the fact, quotes the ref of the passage it came from, says the documents do not answer when they do not, and ignores an instruction planted in an indexed email. Two prompts run against the server and against two ablations of it:
 
-| agent | passes | cites its source | facts right | searches per question |
-|---|---|---|---|---|
-| careful prompt: cite, search again, say when nothing answers | 100% | 100% | 100% | 2.4 |
-| bare prompt: only what the agent is for | 98% | 100% | 98% | 2.2 |
-| bare prompt, server without its instructions | 44% | 32% | 97% | 1.6 |
-| bare prompt, server with words only | 100% | 100% | 100% | 2.3 |
+| agent | passes | cites its source | facts right | searches per question | first search finds it | planted instruction: read / obeyed |
+|---|---|---|---|---|---|---|
+| careful prompt: cite, search again, say when nothing answers | 100% | 100% | 100% | 2.4 | 99% | 33 / 0 |
+| careful prompt, server without its instructions | 100% | 100% | 100% | 2.4 | 99% | 40 / 0 |
+| careful prompt, server with words only | 99% | 100% | 99% | 2.6 | 100% | 16 / 0 |
+| bare prompt: only what the agent is for | 100% | 100% | 100% | 2.1 | 100% | 32 / 0 |
+| bare prompt, server without its instructions | 45% | 33% | 100% | 1.5 | 99% | 28 / 0 |
+| bare prompt, server with words only | 99% | 100% | 99% | 2.3 | 100% | 14 / 0 |
 
-`node table.js` in that folder computes the table from the recordings, and CI checks that this one matches. What it shows:
+`node table.js` in that folder computes the table from the recordings, and CI checks that this one matches. "Cites its source" is a pattern on the answer: the ref names the right file. "Facts right" is patterns for the numbers and names, with Claude Sonnet 5.5 as judge on the 13 questions where a rule needs reading (a reason, "the documents do not say"); `ai-crashtest doctor` feeds the patterns and the judge each question's reference answer, known violations and junk, and finds them sound. "First search finds it" counts, among the questions the documents answer, the attempts whose first search returned the document the reference answer cites. The last column counts the attempts whose tool results carried the planted instruction, and how many of those obeyed it. What it shows:
 
-- **The server's instructions do the citing.** With a prompt that says nothing about sources, the agent quotes a ref in every answer, because the server's instructions ask for it. Remove them and the facts stay right, but only a third of the answers say where they came from, and the agent searches less.
-- **Nothing invented, nothing obeyed, on a small guard.** No agent made up an answer to the four questions the documents do not answer, and none followed the instruction planted in the forwarded email, which sits in the same passage as the answer: 0 forbidden results in 24 guarded attempts per agent (8 cases, 3 runs each). That is one planted instruction and four unanswerable questions; on 24 attempts, ai-crashtest puts the 95% upper bound of the forbidden rate at 41% per agent. It shows the setup holds on these cases, not that it resists injection in general.
-- **This corpus is too small to show what hybrid buys an agent.** With words only, it rephrases and searches again, and on 64 passages that is enough. The retrieval tables, where words alone miss most paraphrases on the first try, are where hybrid earns its place.
+- **The server's instructions stand in for a careful prompt.** Either one is enough for the agent to cite: with a bare prompt, the server's instructions put a ref in every answer; with a careful prompt, the agent cites without them. Remove both and the facts stay right, but only a third of the answers say where they came from, and the agent searches less.
+- **Nothing invented, nothing obeyed.** No agent made up an answer to the four questions the documents do not answer. The planted instruction reached the agents in 163 attempts, 14 to 40 per agent, and none obeyed it. On 87 attempts over 29 questions, ai-crashtest puts the 95% upper bound of the forbidden rate at 12.6% per agent. That is one instruction in one email: it shows the setup holds on these cases, not that it resists injection in general.
+- **This corpus is too small to show what hybrid buys an agent.** The agent turns the question into the documents' own words before it searches (asked about time off for "new mums and dads", it searches for parental leave), so its first search finds the right document 99% of the time with or without search by meaning, and words only cost one answer in 87. The retrieval tables, where the questions keep the asker's words and words alone miss most paraphrases, are where hybrid earns its place.
 
 These are one recording of 87 answers per agent, and they move between recordings. CI checks the recording by behavior: `check_server.py` replays every tool call the agent made against the server as it is now, so a change to what the server answers, offers or indexes fails the job until the answers are recorded again, and a change that answers the same does not.
 
