@@ -18,15 +18,21 @@ import importlib
 import importlib.util
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
 from ..config import ConfigError
+from ..times import parse_time
+
+__all__ = ["Document", "LiveSource", "Source", "clean", "fingerprint", "make_source", "parse_time"]
 
 
 @dataclass
 class Document:
+    """One document. `time` takes epoch seconds or milliseconds, an ISO 8601 string or a datetime; what
+    cannot be read as a time becomes None. Text that cannot be stored (half an emoji cut off by an export)
+    is repaired, not refused."""
+
     key: str
     text: str
     title: str = ""
@@ -37,8 +43,20 @@ class Document:
     meta: dict = field(default_factory=dict)
 
     def __post_init__(self):
+        self.key = clean(self.key)
+        self.text = clean(self.text)
+        self.title = clean(self.title)
+        self.uri = clean(self.uri)
+        self.time = parse_time(self.time)
         if not self.fingerprint:
-            self.fingerprint = fingerprint(self.text, self.title)
+            # everything that is stored: a record whose time or link changed is indexed again
+            self.fingerprint = fingerprint(self.text, self.title, self.time, self.uri, self.kind)
+
+
+def clean(value) -> str:
+    """A string that UTF-8 and SQLite take: lone surrogates (half of an emoji) become "?"."""
+    s = "" if value is None else str(value)
+    return s.encode("utf-8", "replace").decode("utf-8") if not s.isascii() else s
 
 
 def fingerprint(*parts: object) -> str:
@@ -47,24 +65,6 @@ def fingerprint(*parts: object) -> str:
         h.update(str(p).encode("utf-8", "replace"))
         h.update(b"\0")
     return h.hexdigest()
-
-
-def parse_time(value) -> float | None:
-    """Seconds since the epoch, from epoch seconds or milliseconds, or an ISO 8601 date or time."""
-    if value is None or value == "":
-        return None
-    if isinstance(value, (int, float)):
-        v = float(value)
-        return v / 1000 if v > 1e11 else v
-    s = str(value).strip()
-    try:
-        return parse_time(float(s))
-    except ValueError:
-        pass
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
 
 
 class Source:

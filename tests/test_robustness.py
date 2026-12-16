@@ -1,6 +1,7 @@
 """What a bad record, a bad answer or a stale configuration must not do: crash, hang, leak or serve the wrong text."""
 
 import io
+import json
 
 import pytest
 
@@ -39,5 +40,104 @@ def test_a_source_taken_out_of_the_config_is_not_served(tmp_path):
         listed = call(s, "list_sources", {})
         assert "private" not in str(listed)
         assert "No results" in call(s, "search", {"query": "salary CONFIDENTIAL"})["content"][0]["text"]
+    finally:
+        r.close()
+
+
+def test_times_before_1970_far_off_or_not_numbers_never_raise():
+    from datetime import date, datetime
+
+    from ai_recall.times import iso, parse_time, parse_when
+
+    moon = parse_time("1969-07-20T20:17:00Z")
+    assert moon == -14182980 and iso(moon).startswith("1969-07-2")
+    assert parse_time("1965-03-01") < 0 and iso(parse_time("1965-03-01")).startswith("1965-03-01")
+    assert parse_time(datetime(1950, 1, 1, 12)) < 0 and parse_time(date(2026, 12, 1)) == parse_time("2026-12-01")
+    for bad in (1e20, float("nan"), float("inf"), "nan", "1e400", True, "not a date", "2026-13-45"):
+        assert parse_time(bad) is None, bad
+    for bad in (1e20, float("nan"), "x", None):
+        assert iso(bad) is None
+    with pytest.raises(ValueError, match="10d"):
+        parse_when("10")
+    assert parse_when("2026-12-01", end=True) - parse_when("2026-12-01") in (82800, 86400, 90000)  # a day, DST or not
+
+
+def test_a_record_from_before_1970_is_indexed_with_the_rest(tmp_path):
+    (tmp_path / "data").mkdir()
+    rows = [
+        {"id": 1, "text": "Apollo eleven landed on the moon", "time": "1969-07-20T20:17:00Z"},
+        {"id": 2, "text": "A normal note", "time": 1764583200},
+    ]
+    (tmp_path / "data" / "t.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    r = Recall(
+        parse_config({"index": "i.db", "sources": [{"name": "t", "kind": "jsonl", "path": "data/t.jsonl"}]}, tmp_path), log=lambda m: None
+    )
+    try:
+        rep = r.sync()
+        assert rep.added == 2 and not rep.errors
+        hits, _ = r.search("apollo moon", mode="keyword")
+        assert hits[0].to_dict()["time"].startswith("1969-07-2")
+        assert [h.ref for h in r.search("apollo moon", mode="keyword", until="1970-01-01")[0]] == ["t:1"]
+    finally:
+        r.close()
+
+
+def test_dates_shown_and_dates_filtered_are_the_same_local_day(tmp_path):
+    from datetime import datetime
+
+    late = datetime(2026, 12, 1, 22, 30)  # local time: past midnight in UTC for anyone west of Greenwich
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "t.jsonl").write_text(json.dumps({"id": 1, "text": "standup notes", "time": late.isoformat()}), encoding="utf-8")
+    r = Recall(
+        parse_config({"index": "i.db", "sources": [{"name": "t", "kind": "jsonl", "path": "data/t.jsonl"}]}, tmp_path), log=lambda m: None
+    )
+    try:
+        r.sync()
+        s = Server(lambda: r, out=io.BytesIO())
+        rpc(s, "initialize", {"protocolVersion": "2025-06-18"})
+        shown = call(s, "search", {"query": "standup"})["content"][0]["text"]
+        assert "(2026-12-01)" in shown
+        assert "standup" in call(s, "search", {"query": "standup", "since": "2026-12-01", "until": "2026-12-01"})["content"][0]["text"]
+        assert "No results" in call(s, "search", {"query": "standup", "since": "2026-12-02"})["content"][0]["text"]
+    finally:
+        r.close()
+
+
+BAD_LIVE = """
+from ai_recall import Document, LiveSource
+
+class Source(LiveSource):
+    def search(self, query, k, since=None, until=None):
+        return [
+            (Document(key="a", text="half an emoji \\ud83d at the end", title="chat", time="1969-06-01T00:00:00Z"), 0.9),
+            (Document(key="b", text="a time far off", time=1e20), 0.8),
+            (Document(key="c", text="not a number"), float("nan")),
+            ("not a document", 0.5),
+            (Document(key="d", text="a datetime time", time=__import__("datetime").datetime(2026, 12, 1, 9)), "0.4"),
+        ]
+"""
+
+
+def test_a_live_source_answering_garbage_sinks_nothing(tmp_path):
+    (tmp_path / "plug.py").write_text(BAD_LIVE, encoding="utf-8")
+    write(tmp_path / "data", {"a.md": "# A\n\nThe vehicle levy is paid in March.\n"})
+    sources = [{"name": "docs", "kind": "folder", "path": "data"}, {"name": "mem", "kind": "python", "module": "plug.py"}]
+    r = Recall(parse_config({"index": "i.db", "sources": sources}, tmp_path), log=lambda m: None)
+    try:
+        r.sync()
+        hits, warnings = r.search("vehicle levy emoji")
+        refs = [h.ref for h in hits]
+        assert "docs:a.md#L1-L3" in refs and {"mem:a", "mem:b", "mem:d"} <= set(refs)
+        assert warnings == ["mem: 2 result(s) left out, not a document with a finite score"]
+        out = io.BytesIO()
+        s = Server(lambda: r, out=out)
+        lines = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "emoji"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+        ]
+        s.serve(io.BytesIO(b"\n".join(json.dumps(m).encode() for m in lines)))
+        replies = [json.loads(x) for x in out.getvalue().splitlines()]
+        assert [r_.get("id") for r_ in replies] == [1, 2, 3], "the server answered the search and the next call"
     finally:
         r.close()

@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import textwrap
+from datetime import datetime, timezone
 
 import pytest
 
@@ -48,7 +49,7 @@ def test_jsonl_records_map_fields_and_templates(tmp_path):
     h = hits[0]
     assert (h.ref, h.title, h.uri) == ("tickets:7", "Printer jam", "https://tickets.example.com/7")
     assert h.text == "Printer jam\nTray two jams"
-    assert h.to_dict()["time"] == "2026-12-01T10:00:00Z"
+    assert datetime.fromisoformat(h.to_dict()["time"]) == datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
     assert r.sources["tickets"].skipped == 2
 
 
@@ -139,9 +140,9 @@ def test_a_plugin_live_source_is_fused_and_a_failing_one_is_a_warning(tmp_path):
     r.sync()
     hits, warnings = r.search("vehicle levy")
     assert "mem:m1" in [h.ref for h in hits]
-    assert warnings == ["bad: down"]
+    assert warnings == ["bad: the live source failed (RuntimeError); the search went on without it"]
     assert r.open("mem:m1")["text"] == "full memory text"
-    assert not r.search("vehicle levy", mode="keyword")[0] or all(h.source != "mem" for h in r.search("vehicle levy", mode="keyword")[0])
+    assert all(h.source != "mem" for h in r.search("vehicle levy", mode="keyword")[0]), "live sources join hybrid only"
     assert {s["name"]: s["live"] for s in r.list_sources()} == {"docs": False, "mem": True, "bad": True}
 
 

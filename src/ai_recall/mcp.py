@@ -41,9 +41,12 @@ SEARCH_TOOL = {
             "sources": {"type": "array", "items": {"type": "string"}, "description": "Only these sources (see list_sources)."},
             "since": {
                 "type": "string",
-                "description": "Only documents from this time on: 2026-12-01, 2026-12-01T10:00, or relative like 7d, 12h.",
+                "description": "Only documents from this time on, in local time like the dates in the results: 2026-12-01, 2026-12-01T10:00, or relative like 7d, 12h.",
             },
-            "until": {"type": "string", "description": "Only documents before this time; a bare date includes that whole day."},
+            "until": {
+                "type": "string",
+                "description": "Only documents before this time, in local time; a bare date includes that whole day.",
+            },
             "mode": {
                 "type": "string",
                 "enum": ["hybrid", "keyword", "semantic"],
@@ -137,7 +140,8 @@ class Server:
         return self._recall
 
     def send(self, msg: dict) -> None:
-        self.out.write(json.dumps(msg, ensure_ascii=False).encode("utf-8") + b"\n")
+        # "replace": a lone surrogate (half an emoji) in a result must not take the server down
+        self.out.write(json.dumps(msg, ensure_ascii=False).encode("utf-8", "replace") + b"\n")
         self.out.flush()
 
     def handle(self, msg: dict) -> dict | None:

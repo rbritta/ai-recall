@@ -11,17 +11,18 @@ print(r.open(hit.ref)["text"])
 from __future__ import annotations
 
 import hashlib
+import math
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 
 from .chunking import MAX_CHARS, chunk_text
 from .config import Config, ConfigError, load_config
 from .embedders import EmbedderError, make_embedder, to_blob
 from .search import MODES, Hit, VectorIndex, breadcrumb, common_terms, fts_query, fuse, iso, make_ref, parse_ref, query_terms, snippet
-from .sources import make_source, parse_time
+from .sources import Document, make_source
 from .store import Store
+from .times import parse_when
 
 
 @dataclass
@@ -56,23 +57,6 @@ def embed_text(title: str, heading: str, text: str) -> str:
 
 def text_hash(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()
-
-
-def parse_when(value, end: bool = False) -> float | None:
-    """A time filter: ISO date or time, epoch seconds, or relative ("7d", "12h", "30m"). A bare date as
-    `until` means the end of that day."""
-    if value is None or value == "":
-        return None
-    s = str(value).strip()
-    if s[-1:] in ("d", "h", "m") and s[:-1].isdigit():
-        n = int(s[:-1])
-        return time.time() - {"d": 86400, "h": 3600, "m": 60}[s[-1]] * n
-    if end and len(s) == 10 and s[4] == "-" and s[7] == "-":
-        return (datetime.fromisoformat(s) + timedelta(days=1)).timestamp()
-    t = parse_time(s)
-    if t is None:
-        raise ValueError(f"not a time: {value!r} (use 2026-12-01, 2026-12-01T10:00, 7d or epoch seconds)")
-    return t
 
 
 class Recall:
@@ -240,16 +224,15 @@ class Recall:
                     warnings.append(f"by meaning skipped: {e}")
         if mode == "hybrid":
             for name in live:
+                # a live source is someone else's service: whatever it does, it never sinks the search
                 try:
-                    found = self.sources[name].search(query, pool, t_since, t_until)
-                except Exception as e:  # a live source is someone else's service: never let it sink the search
-                    warnings.append(f"{name}: {e}")
+                    items, bad = self._live_items(name, self.sources[name].search(query, pool, t_since, t_until), live_docs)
+                except Exception as e:
+                    warnings.append(f"{name}: the live source failed ({type(e).__name__}); the search went on without it")
+                    self.log(f"{name}: {type(e).__name__}: {e}")
                     continue
-                items = []
-                for doc, score in found:
-                    item = ("l", name, doc.key)
-                    live_docs[item] = doc
-                    items.append((item, float(score)))
+                if bad:
+                    warnings.append(f"{name}: {bad} result(s) left out, not a document with a finite score")
                 # a live source whose scores are on the same scale as one of ours (the same embedding model,
                 # say) joins that list, so its scores compete with ours directly instead of being normalized
                 # apart: a weak list of its own would otherwise get a top z-score of its own
@@ -272,6 +255,24 @@ class Recall:
             if len(hits) >= k:
                 break
         return hits, warnings
+
+    @staticmethod
+    def _live_items(name, found, live_docs) -> tuple[list, int]:
+        """A live source's answer as fusion items: anything that is not a (Document, finite score) is left out."""
+        items, bad = [], 0
+        for entry in found or []:
+            try:
+                doc, score = entry
+                score = float(score)
+                if not isinstance(doc, Document) or not math.isfinite(score) or not doc.key or not doc.text:
+                    raise ValueError
+            except (TypeError, ValueError):
+                bad += 1
+                continue
+            item = ("l", name, doc.key)
+            live_docs[item] = doc
+            items.append((item, score))
+        return items, bad
 
     def weights(self, live) -> dict[str, float]:
         """Each list's weight in the fusion: alpha for meaning, 1 - alpha for words, and a live source's own

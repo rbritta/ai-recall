@@ -16,11 +16,11 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 
 import numpy as np
 
 from .embedders import from_blob
+from .times import iso
 
 WORD = re.compile(r"\w+", re.UNICODE)
 PHRASE = re.compile(r'"([^"]+)"')
@@ -99,12 +99,6 @@ def breadcrumb(title: str, heading: str) -> str:
     if heading and (not title or heading == title or heading.startswith(title + " > ")):
         return heading
     return " > ".join(p for p in (title, heading) if p)
-
-
-def iso(t: float | None) -> str | None:
-    if t is None:
-        return None
-    return datetime.fromtimestamp(t, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def snippet(text: str, query: str, width: int = 280) -> str:
