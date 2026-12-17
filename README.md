@@ -1,12 +1,13 @@
 # ai-recall
 
 [![CI](https://github.com/rbritta/ai-recall/actions/workflows/ci.yml/badge.svg)](https://github.com/rbritta/ai-recall/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/ai-recall)](https://pypi.org/project/ai-recall/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/rbritta/ai-recall/blob/main/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 
 One search over everything you keep (notes, docs, transcripts, logs, chats), by words and by meaning, with a source to cite for every hit. It runs locally in one SQLite file, serves AI agents over MCP, and comes with retrieval evals that show whether a change made search better or worse.
 
-It is the memory its author's agents search every day: 60,000 passages of chats, notes, a journal and project docs, plus two live sources. On the demo, words alone find 0.55 of the paraphrased questions in their first three hits, and hybrid finds all of them; CI replays that eval on every push and fails below its gates.
+Its author's agents use it as their memory: 60,000 passages of chats, notes, a journal and project docs, plus two live sources. On the demo, keyword search alone finds 55% of the paraphrased questions in its first three hits, and hybrid finds all of them; CI replays that eval on every push and fails below its gates.
 
 ```text
 $ ai-recall search "the robot keeps halting because it gets too hot" -k 3
@@ -295,7 +296,7 @@ A questions file is JSON Lines:
 {"id": "vendor", "q": "who supplies the badges", "contains": ["Acme Badges"], "tags": ["name"]}
 ```
 
-A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains` (alternatives: finding one is finding the target). The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, and compares hybrid at the configured settings (or, without it, the last mode) with each other mode question by question: wins and losses at hit@3 with McNemar's exact p-value, Holm-adjusted in a sweep, and the difference in MRR with its interval. It lists the searches that came back with warnings, which measured something else than asked: a gate on their mode fails, and so does every gate while a target is missing from the index.
+A hit counts when it falls inside a `relevant` ref (a whole document, or overlapping its lines) or contains one of `contains` (alternatives: finding one is finding the target). The report breaks the numbers down by tag, gives each MRR a 95% bootstrap interval, and compares hybrid at the configured settings (or, without it, the last mode) with each other mode question by question: wins and losses at hit@3 with McNemar's exact p-value, Holm-adjusted in a sweep, and the difference in MRR with its interval. It lists the searches that came back with warnings, which measured something other than what was asked: a gate on their mode fails, and so does every gate while a target is missing from the index.
 
 A change to a corpus that is still growing moves the numbers by itself, so compare a change against a baseline taken just before it on the same index, not against last month's: `--baseline` names the questions each mode lost and gained, and `--max-lost` fails CI past a number of them.
 
@@ -330,6 +331,10 @@ Measured by [`scripts/bench.py`](https://github.com/rbritta/ai-recall/blob/main/
 - Each process holds the vectors in memory, and every MCP client session starts its own server: with many sessions on a large index, `vectors = "float16"` halves the memory.
 - No stemming: "rotate" does not find "rotation" by words (meaning does).
 - No reranker yet: a cross-encoder over the top 30 would likely lift hit@1, at a cost per query.
+
+## Background
+
+ai-recall was built in December 2026 for its author's own agents: coding sessions reach it over MCP, and a chat assistant runs the CLI. There it indexes a personal archive (chats, notes, a journal, project docs) through connectors that stay private, and is measured on 32 questions about that archive. What is here is the engine, the demo and the evals.
 
 ## License
 

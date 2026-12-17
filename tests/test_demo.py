@@ -78,7 +78,7 @@ def test_the_numbers_in_the_readme_prose(demo, readme):
     para = {q.id for q in questions if "paraphrase" in q.tags}
     claims = [f"{words.metrics(para)['hit@3']:.2f} at hit@3 on the {len(para)} paraphrases"]
     claims.append(
-        f"words alone find {words.metrics(para)['hit@3']:.2f} of the paraphrased questions in their first three hits, and hybrid finds all of them"
+        f"keyword search alone finds {words.metrics(para)['hit@3']:.0%} of the paraphrased questions in its first three hits, and hybrid finds all of them"
     )
     assert hybrid.metrics(para)["hit@3"] == 1.0
     wins, losses, p = paired(hybrid, words, 3)
