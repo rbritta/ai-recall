@@ -290,6 +290,16 @@ plugin = "menu_plugin.py"            # rewrite the query, or reorder what was fo
 - **Typos.** With `typos = true`, a word of four letters or more that no passage has is searched as the closest one that some passage has, with the same first letter: one edit away up to seven letters, two from eight, the more common one on a tie, and never a word too common to search (`common_share`). A guess is remembered until the index changes; on a vocabulary of hundreds of thousands of words, the first one costs up to a few hundred milliseconds.
 - **A query plugin.** A class in a .py file, with `rewrite(query)` (drop a quantity, expand a house abbreviation) and `rerank(query, hits)` (drop what the program can never use), either or both. Taught choices are matched as the plugin rewrites the query, so "rice 100 g" and "rice 200 g" are one query. A plugin that raises costs a warning, not the search; one that cannot be loaded is a configuration error. [docs/SOURCES.md](https://github.com/rbritta/ai-recall/blob/main/docs/SOURCES.md#query-plugin) has the contract.
 
+What `teach` is told, with `--event` (or `event`):
+
+| event | what it says |
+|---|---|
+| `chosen` | the default: the query led to this document and nobody objected; the one chosen most often wins |
+| `corrected` | someone changed the choice to this document; the latest correction or declaration decides |
+| `declared` | "by this I mean that": decides like a correction, and no `undone` takes it away |
+| `undone` | a choice taken back (what it led to was deleted) |
+| `rejected` | not this document: what it was taught before is forgotten, and a `chosen` after it counts again |
+
 Every hit says why it was found, in `why`: `taught`, `name`, `alias`, `all words`, `typo`, `some words` or `meaning`. A program can trust the first three and ask the person about the others. It is in `search --json` and over HTTP, not in the MCP tools' answers.
 
 ## Embedders

@@ -353,7 +353,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("teach", parents=[common], help="the document a query should find first")
     s.add_argument("query", help="the words as the person searched them")
     s.add_argument("ref", help="the document, as search names it (source:key)")
-    s.add_argument("--event", choices=["chosen", "corrected", "declared", "undone", "rejected"], default="chosen")
+    s.add_argument(
+        "--event",
+        choices=["chosen", "corrected", "declared", "undone", "rejected"],
+        default="chosen",
+        help="what the person did (default: chosen); the README says what each one does",
+    )
     s.add_argument("--scope", help="only for this person or team's searches (default: everyone's)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_teach)
