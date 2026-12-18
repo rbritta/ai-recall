@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 (2026-12-17)
+
+What running it as the memory of a chat assistant's 22 channels asked for.
+
+- **A JSON server over HTTP**: `ai-recall serve --http` answers search, open and sources, and with `--sync` runs a sync, for a program that does not speak MCP. With `--allow` it serves many indexes, each request naming its `recall.toml` among the ones the patterns match; syncs run one at a time across all of them, a sync already running is waited for rather than run again, and `--every` keeps every index up to date.
+- **`vectors_from`**: before embedding, a sync copies from other index files the vectors the same embedder made for the same text. Two indexes over the same documents embed them once.
+- **Repeats are folded**: a passage whose every line a better hit already shows goes under that hit's `also` and leaves its place to the next one (`[search] fold = false` keeps the raw list). An eval credits a target folded that way at the place of the hit that shows it.
+- **An unknown source in a search is a warning**: the others are searched, where the whole search used to fail; with no known source left, the answer is empty and says why.
+- **`sync --json`**: the report as one JSON object per round, with what each source holds after it. `sync --every` reads the config again when the file changes, and keeps the one before when the new one does not load.
+- A hit's JSON (`search --json`, the MCP structured result) carries its document `key`.
+- An `index` that is not a path (`index = 3`) is refused, where it made a file named 3.
+
 ## 0.1.0 (2026-12-16)
 
 First release.

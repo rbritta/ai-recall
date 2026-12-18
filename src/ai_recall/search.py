@@ -8,7 +8,8 @@
   words. Min-max (convex) and rank fusion (RRF) are there too; the evals in the README compare them.
 
 At most `per_doc` chunks of one document come first; its other chunks come after everything else, so one
-long file does not fill the page and nothing found is thrown away.
+long file does not fill the page and nothing found is thrown away. A passage whose every line already came
+in a better hit is folded into it (`also`), so the page is not spent twice on the same text.
 """
 
 from __future__ import annotations
@@ -146,11 +147,14 @@ class Hit:
     start_line: int | None = None
     end_line: int | None = None
     ord: int | None = None
+    also: list = field(default_factory=list)  # refs of later hits whose every line this one already shows
+    folded: list = field(default_factory=list, repr=False)  # those hits, for an eval to credit
 
     def to_dict(self, with_text: bool = True) -> dict:
         d = {
             "ref": self.ref,
             "source": self.source,
+            "key": self.key,
             "title": self.title,
             "heading": self.heading,
             "location": self.location,
@@ -161,9 +165,25 @@ class Hit:
             "scores": self.scores,
             "snippet": self.snippet,
         }
+        if self.also:
+            d["also"] = list(self.also)
         if with_text:
             d["text"] = self.text
         return d
+
+
+HEADING_LINE = re.compile(r"^\s{0,3}#{1,6}\s")
+
+
+def passage_lines(text: str) -> list[str]:
+    """The lines that say something, as compared for repeats: whitespace collapsed, case folded, without
+    markdown headings (the same "## Notes" heads many documents, and the breadcrumb already says it)."""
+    out = []
+    for ln in text.splitlines():
+        if not WORD.search(ln) or HEADING_LINE.match(ln):
+            continue
+        out.append(" ".join(ln.split()).casefold())
+    return out
 
 
 class VectorIndex:

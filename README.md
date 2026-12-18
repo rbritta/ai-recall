@@ -60,7 +60,17 @@ url = "http://127.0.0.1:11434/v1/embeddings"
 model = "bge-m3"
 ```
 
-Keep the index fresh with `ai-recall sync --every 300` under a scheduler (systemd, launchd, pm2, Task Scheduler), or `ai-recall sync` from cron. Only changed documents are read again, only new text is embedded, and one sync runs at a time; searches never wait for it.
+Keep the index fresh with `ai-recall sync --every 300` under a scheduler (systemd, launchd, pm2, Task Scheduler), or `ai-recall sync` from cron. Only changed documents are read again, only new text is embedded, and one sync runs at a time; searches never wait for it. `--every` reads the config again when the file changes (one that no longer loads is reported, and the rounds go on with the one before), and `--json` prints each round's report as one JSON object, for a program to read.
+
+Two indexes over the same text (a personal one and a team's, say) need not embed it twice: `vectors_from` names other index files, and before embedding, a sync copies from them the vectors the same embedder made for the same text. On a CPU, where a passage takes a third of a second to embed, that is the difference between minutes and an instant.
+
+```toml
+[embedder]
+kind = "openai"
+url = "http://127.0.0.1:11434/v1/embeddings"
+model = "bge-m3"
+vectors_from = ["../personal/.recall/index.db"]
+```
 
 ## Give it to an agent
 
@@ -191,7 +201,7 @@ The method is not new. Standardizing each list's scores before adding them is wh
 
 **Meaning.** The passage is embedded with its title and heading path in front. Vectors are float16 blobs in the same SQLite file, keyed by the embedder and the hash of the embedded text: a passage whose text did not change is never embedded again, and a change of model keeps the old vectors until the new set is complete, so a switch abandoned halfway costs nothing; meanwhile, search by meaning covers the passages the new model has embedded, and says how many it could not see. Searching is a dot product against every vector held in memory as float32, filtered by source and time.
 
-**Fusion.** Each list's scores become standard scores (z-scores) over what it returned, then are combined: `alpha` for meaning, `1 - alpha` for words. A passage missing from a list gets that list's lowest score; a list that found one passage, or tied ones, gives them +1 and the rest -1. Each hit carries every list's rank and raw score (BM25, cosine), so an agent can tell a strong match from a loose one. At most two passages of one document come first; its others come after everything else, so one long file does not fill the page.
+**Fusion.** Each list's scores become standard scores (z-scores) over what it returned, then are combined: `alpha` for meaning, `1 - alpha` for words. A passage missing from a list gets that list's lowest score; a list that found one passage, or tied ones, gives them +1 and the rest -1. Each hit carries every list's rank and raw score (BM25, cosine), so an agent can tell a strong match from a loose one. At most two passages of one document come first; its others come after everything else, so one long file does not fill the page. A passage whose every line a better hit already shows (a summary that repeats its notes, one file kept in two places) is folded into that hit, which lists its ref under `also`, and its place goes to the next one; an eval counts a target folded that way at the place of the hit that shows it. On a chat assistant's memory, whose notes repeat each other, about one hit in eighteen was such a repeat.
 
 **Live sources.** A service that already searches its own data (another index, a vector store, a memory system) is asked at query time, at the same time as the others, and its list is fused in, weighted like meaning (like words when there is no search by meaning) unless it sets its own `weight`. A live source whose scores are on the same scale as ours (cosines from the same embedding model, or BM25) should set `join = "semantic"` or `join = "keyword"`: its hits then join that list and compete on their raw scores. On a list of its own, even a weak answer gets the top standard score of its list; on a personal index with a chat archive as a live source, joining kept hit@1 where a list of its own cost 0.09. One that fails or does not answer in time is a warning; the search goes on with the others.
 
@@ -270,13 +280,32 @@ Models trained with instructions take `query_prefix` and `passage_prefix` (e5: `
 
 | tool | what |
 |---|---|
-| `search` | `query`, and optionally `k`, `sources`, `since`, `until` (local dates, or `7d`, `12h`), `mode`. Returns the best passages with their refs, ranks and raw scores, and warnings when a list was missing. |
+| `search` | `query`, and optionally `k`, `sources`, `since`, `until` (local dates, or `7d`, `12h`), `mode`. Returns the best passages with their refs, ranks and raw scores, and warnings when a list was missing or a source asked for does not exist. |
 | `open` | `ref`, `context`: the passage behind a ref with its neighbors, or a whole document from the start, and the ref to open for what comes after. |
 | `list_sources` | the sources, how many documents each has, and when each was indexed. |
 
 The server's instructions ask the agent to cite the ref of every hit it uses, to say when nothing relevant came back, and to search again with synonyms or the expanded acronym when a search comes back thin; the [agent eval](#an-agent-on-top) measures what they are worth. None of the tools writes. Arguments of the wrong type get an answer that says what is wrong, not a protocol error.
 
 Some clients, Claude Code among them, give the model the structured result of a tool rather than its text, so the structured results carry refs and web links, never a path or an address on this machine.
+
+## Over HTTP
+
+For a program that does not speak MCP, `ai-recall serve --http` answers the same searches as JSON, for one index or many:
+
+```sh
+ai-recall serve --http 8493                       # the one config, found as `search` finds it
+ai-recall serve --http 8493 --allow "/srv/teams/*/recall.toml" --sync --every 600
+```
+
+| request | body | answer |
+|---|---|---|
+| `POST /search` | `query`, and optionally `k`, `mode`, `sources`, `since`, `until`, `text` (false leaves the full text out) | `results` (as `search --json`, with `key`, and `text` unless asked not to) and `warnings` |
+| `POST /open` | `ref`, `context` | as `open --json` |
+| `POST /sources` | | `sources`, and `last_sync`: the report of the last sync this server ran |
+| `POST /sync` | | the report, as `sync --json` (only with `--sync`) |
+| `GET /health` | | `ok`, `version`, and each index it has opened |
+
+With `--allow`, every request names its index with `config`, the path of a `recall.toml` that matches one of the patterns; a config that appears later is served without a restart, and one that changes is read again. A search never waits for a sync, and syncs run one at a time across all the indexes: a request for a sync already running waits for it and gets its report. `--every` syncs every index the patterns match. It listens on 127.0.0.1 unless given a host, and has no authentication: anyone who can reach the port reads every index it serves.
 
 ## Evals
 
@@ -314,6 +343,7 @@ pool = 50                    # candidates taken from each list before fusing
 common_share = 0.15          # drop query terms found in more than this share of passages
 max_chars = 1200             # passage size
 vectors = "float32"          # in memory; "float16" halves it, at about 25 times the search time
+fold = true                  # fold a passage whose every line a better hit already shows
 ```
 
 The file is found by `--config`, then `$AI_RECALL_CONFIG`, then `recall.toml` in the working folder or any folder above it. A key it does not know is refused with the closest one it does, and a value out of range says what range it takes.

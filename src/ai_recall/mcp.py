@@ -180,6 +180,8 @@ def format_hits(hits, warnings) -> str:
             where = breadcrumb(h.title, h.heading)
             when = f" ({h.to_dict()['time'][:10]})" if h.time else ""
             lines.append(f"{i}. [{h.ref}] {where}{when}\n   {h.snippet}")
+            if h.also:
+                lines.append(f"   (the same lines are also in {', '.join(h.also)})")
     if warnings:
         lines.append("Warnings: " + "; ".join(warnings))
     return "\n".join(lines)

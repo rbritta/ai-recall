@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import time
 from dataclasses import dataclass, field
 
@@ -23,17 +24,40 @@ class SyncReport:
     unchanged: int = 0
     chunks: int = 0
     embedded: int = 0
+    copied: int = 0  # vectors copied from the index files in `vectors_from`, not embedded
     missing_vectors: int = 0
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # what was left out on purpose, and why
     seconds: float = 0.0
+    totals: dict = field(default_factory=dict)  # per source, after the sync: {"docs": n, "passages": n}
 
     def __str__(self):
         s = f"{self.added} added, {self.changed} changed, {self.removed} removed, {self.unchanged} unchanged; {self.chunks} chunks written, {self.embedded} embedded"
+        if self.copied:
+            s += f", {self.copied} vectors copied"
         if self.missing_vectors:
             s += f"; {self.missing_vectors} still without a vector"
         s += f" ({self.seconds:.1f}s)"
         return s
+
+    def to_dict(self) -> dict:
+        """The report for a program (`sync --json`, the HTTP server): every count, the errors and notes,
+        and what each source holds after the sync."""
+        return {
+            "ok": not self.errors,
+            "added": self.added,
+            "changed": self.changed,
+            "removed": self.removed,
+            "unchanged": self.unchanged,
+            "chunks_written": self.chunks,
+            "embedded": self.embedded,
+            "vectors_copied": self.copied,
+            "missing_vectors": self.missing_vectors,
+            "errors": list(self.errors),
+            "notes": list(self.notes),
+            "seconds": round(self.seconds, 3),
+            "sources": {name: dict(t) for name, t in self.totals.items()},
+        }
 
 
 def embed_text(title: str, heading: str, text: str) -> str:
@@ -62,6 +86,7 @@ class Indexing:
                 self._sync(only, prune, embed, rep)
         except Busy as e:
             rep.errors.append(str(e))
+        rep.totals = {name: {"docs": s["docs"], "passages": s["chunks"]} for name, s in self.store.stats().items() if name in self.sources}
         rep.seconds = time.time() - t0
         return rep
 
@@ -92,6 +117,8 @@ class Indexing:
         if rep.added + rep.changed + rep.removed > changed_before:
             store.drop_orphan_vectors()
             store.commit()
+        if self.embedder.enabled and self.vectors_from:
+            self._copy_vectors(rep)
         if embed and self.embedder.enabled:
             self._embed_missing(rep)
         if self.embedder.enabled:
@@ -179,6 +206,26 @@ class Indexing:
         if changes:
             store.bump(vectors=name not in self.words_only)
         store.commit()
+
+    def _copy_vectors(self, rep):
+        """Before embedding, the vectors other indexes already have for the same text from the same model
+        (`vectors_from`): a copy costs nothing, a passage embedded on a CPU costs a third of a second."""
+        own = self.store.path.resolve()
+        for given, path in self.vectors_from:
+            if path.resolve() == own:
+                continue
+            if not path.is_file():
+                rep.notes.append(f"vectors_from {given}: no such file, nothing copied")
+                continue
+            try:
+                n = self.store.copy_vectors(path, self.embedder.id)
+            except (sqlite3.DatabaseError, ValueError) as e:
+                rep.notes.append(f"vectors_from {given}: nothing copied ({e})")
+                continue
+            if n:
+                rep.copied += n
+                self.store.bump()
+                self.store.commit()
 
     def _embed_missing(self, rep):
         store, eid = self.store, self.embedder.id

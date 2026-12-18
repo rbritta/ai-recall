@@ -85,8 +85,11 @@ def load_questions(path: str | Path) -> list[Question]:
 
 
 def targets_hit(hit, q: Question) -> set[str]:
-    """Which of the question's targets this hit satisfies."""
+    """Which of the question's targets this hit satisfies, with the hits folded into it: their text is on
+    the page, in this one."""
     found = set()
+    for other in getattr(hit, "folded", ()):
+        found |= targets_hit(other, q)
     for r in q.relevant:
         src, key, frag = parse_ref(r)
         if hit.source != src or hit.key != key:

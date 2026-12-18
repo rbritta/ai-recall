@@ -1,6 +1,6 @@
 """ai-recall: one search over everything you keep, by words and by meaning, with sources."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .config import Config, ConfigError, load_config, parse_config  # noqa: E402
 from .embedders import EmbedderError  # noqa: E402

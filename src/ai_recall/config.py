@@ -31,7 +31,7 @@ KIND_KEYS = {
 }
 WINDOW_KEYS = {"group", "gap", "max_records", "max_chars"}
 # what each value must be, for the keys every kind shares the meaning of
-TEXT, FLAG, PATTERNS, TABLE = "text", "flag", "patterns", "table"
+TEXT, FLAG, PATTERNS, PATHS, TABLE = "text", "flag", "patterns", "paths", "table"
 SOURCE_VALUES = {
     "embed": FLAG,
     "join": ("keyword", "semantic"),
@@ -51,6 +51,7 @@ EMBEDDER_VALUES = {
     "timeout": (float, 0.001, 3600.0),
     "query_timeout": (float, 0.001, 3600.0),
     "record_with": TABLE,
+    "vectors_from": PATHS,
     **{k: TEXT for k in ("url", "model", "api_key_env", "device", "path", "query_prefix", "passage_prefix")},
 }
 EMBEDDER_KEYS = {
@@ -59,7 +60,8 @@ EMBEDDER_KEYS = {
     "sentence-transformers": {"model", "device"},
     "recorded": {"path", "model", "record_with"},
 }
-EMBEDDER_COMMON = {"kind", "query_prefix", "passage_prefix", "batch"}
+# vectors_from: other index files whose vectors from this same embedder are copied, not made again
+EMBEDDER_COMMON = {"kind", "query_prefix", "passage_prefix", "batch", "vectors_from"}
 # key: (type, low, high, what it means), low and high inclusive
 SEARCH_KEYS = {
     "alpha": (float, 0.0, 1.0, "the weight of search by meaning"),
@@ -70,6 +72,7 @@ SEARCH_KEYS = {
     "common_share": (float, 0.0, 1.0, "the share of passages above which a word is too common to require"),
     "max_chars": (int, 200, 100000, "the most characters in one passage"),
     "vectors": (str, None, None, 'how vectors are kept in memory: "float32" or "float16"'),
+    "fold": (bool, None, None, "true or false: fold a passage whose every line a better hit already shows"),
 }
 SEARCH_CHOICES = {"fusion": ("zscore", "convex", "rrf"), "vectors": ("float32", "float16")}
 
@@ -155,6 +158,10 @@ def _check_search(search: dict) -> None:
     _check_keys("[search]", search, set(SEARCH_KEYS))
     for key, value in search.items():
         kind, low, high, means = SEARCH_KEYS[key]
+        if kind is bool:
+            if not isinstance(value, bool):
+                raise ConfigError(f"[search] {key}: {means}, not {value!r}")
+            continue
         if kind is str:
             if value not in SEARCH_CHOICES[key]:
                 raise ConfigError(f"[search] {key}: {means}, not {value!r}")
@@ -171,9 +178,9 @@ def _check_value(where: str, key: str, value, spec) -> None:
         ok, what = isinstance(value, str), "text"
     elif spec == FLAG:
         ok, what = isinstance(value, bool), "true or false"
-    elif spec == PATTERNS:
+    elif spec in (PATTERNS, PATHS):
         ok = isinstance(value, str) or (isinstance(value, list) and all(isinstance(v, str) for v in value))
-        what = 'a list of patterns, e.g. ["**/*.md"]'
+        what = 'a list of patterns, e.g. ["**/*.md"]' if spec == PATTERNS else 'a path or a list of paths, e.g. ["../other/index.db"]'
     elif spec == TABLE:
         ok, what = isinstance(value, dict), "a table, e.g. { key = 1 }"
     elif isinstance(spec[0], str):
@@ -234,6 +241,8 @@ def parse_config(data: dict, root: str | os.PathLike, path: Path | None = None) 
         seen.add(name)
         sources.append(s)
     _check_keys("recall.toml", data, {"index", "embedder", "sources", "search"})
+    if not isinstance(data.get("index", ""), str) or not data.get("index", "x"):
+        raise ConfigError(f"index: the path of the index file, as text, not {data.get('index')!r}")
     _check_embedder(embedder)
     _check_search(dict(data.get("search") or {}))
     return Config(

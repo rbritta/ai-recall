@@ -3,6 +3,8 @@ import time
 
 import pytest
 
+from ai_recall import parse_config
+from ai_recall.config import ConfigError
 from ai_recall.engine import NotFound
 from ai_recall.search import fts_query, make_ref, parse_ref
 
@@ -103,8 +105,12 @@ def test_filters_by_source_and_time(tmp_path):
     assert {h.source for h in r.search("shared", mode="keyword", sources=["b"])[0]} == {"b"}
     assert {h.source for h in r.search("shared", mode="keyword", since="2021-01-01")[0]} == {"b"}
     assert {h.source for h in r.search("shared", mode="keyword", until="2020-01-01")[0]} == {"a"}
-    with pytest.raises(ValueError, match="unknown sources"):
-        r.search("shared", sources=["nope"])
+    # an unknown source costs a warning, not the search: the known ones are still searched
+    hits, warnings = r.search("shared", mode="keyword", sources=["nope", "b"])
+    assert {h.source for h in hits} == {"b"}
+    assert warnings == ["unknown source(s): nope; searched the others (known: a, b)"]
+    hits, warnings = r.search("shared", mode="keyword", sources=["nope"])
+    assert hits == [] and warnings == ["unknown source(s): nope; nothing searched (known: a, b)"]
 
 
 def test_semantic_mode_without_an_embedder_says_so(tmp_path):
@@ -169,3 +175,43 @@ def test_a_snippet_without_matching_lines_skips_the_heading():
 
     assert snippet("## Rules\nNever write to the house file.", "unrelated words") == "Never write to the house file."
     assert snippet("## Rules\nfirst\nthe word here", "word").startswith("... the word here")
+
+
+def test_a_passage_a_better_hit_already_shows_is_folded_into_it(tmp_path):
+    files = {
+        "topics/rotation.md": "# Rotation\n\nWe rotate the API credentials every 90 days.\n",
+        "people/ana.md": "# Ana\n\n## Notes\n\nWe rotate the API credentials every 90 days.\n",
+        "people/bo.md": "# Bo\n\nWe rotate the API credentials every 90 days.\nBo keeps the vault.\n",
+        "other.md": "# Other\n\nNothing about it.\n",
+    }
+    sources = [{"name": "n", "kind": "folder", "path": "data"}]
+    r = make_recall(tmp_path, sources, embedder=False, files=files)
+    r.sync()
+    hits, _ = r.search("rotate credentials", mode="keyword", k=5)
+    refs = [h.ref for h in hits]
+    # the person's note says nothing the topic does not: it goes under `also` and its place goes on
+    folded = [h for h in hits if h.also]
+    assert len(folded) == 1 and len(folded[0].also) == 1
+    assert len(set(refs) | set(folded[0].also)) == 3, "one of the two copies folded, the note with more kept"
+    assert any(h.key == "people/bo.md" for h in hits), "a passage with a line of its own stays"
+    assert folded[0].to_dict()["also"] == folded[0].also
+    assert "also" not in hits[-1].to_dict() or hits[-1].also
+
+    # the eval credits a target found in a folded hit at the place of the hit that shows its text
+    from ai_recall.evaluate import Question, targets_hit
+
+    gone = folded[0].also[0].split("#")[0]
+    assert targets_hit(folded[0], Question(id="q", q="x", relevant=[gone]))
+
+    # and with fold = false the list is the raw one
+    r2 = make_recall(tmp_path / "raw", sources, embedder=False, files=files, search={"fold": False})
+    r2.sync()
+    raw, _ = r2.search("rotate credentials", mode="keyword", k=5)
+    assert not any(h.also for h in raw) and len(raw) == len(hits) + 1
+
+
+def test_fold_is_true_or_false_and_index_is_a_path(tmp_path):
+    with pytest.raises(ConfigError, match="fold"):
+        parse_config({"search": {"fold": 1}}, tmp_path)
+    with pytest.raises(ConfigError, match="index"):
+        parse_config({"index": 3}, tmp_path)

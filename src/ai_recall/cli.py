@@ -6,6 +6,7 @@ ai-recall search "query" [-k 8]        search, by words and by meaning
 ai-recall open notes:setup.md#L10-L24  read the text behind a ref
 ai-recall sources                      what is indexed
 ai-recall serve                        the MCP server, over stdio
+ai-recall serve --http 8493            the same searches as JSON over HTTP, for one index or many
 ai-recall eval questions.jsonl         how well the right passages come back
 """
 
@@ -49,9 +50,12 @@ def cmd_init(args) -> int:
 
 def cmd_sync(args) -> int:
     r = _recall(args)
+    seen = _config_time(r)
     try:
         while True:
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if args.every:
+                r, seen = _reload(r, seen, stamp)
             try:
                 rep = r.sync(only=args.source or None, prune=args.prune, embed=not args.no_embed, wait=0 if args.every else 60)
             except (ConfigError, ValueError):
@@ -62,10 +66,15 @@ def cmd_sync(args) -> int:
                 print(f"{stamp} error: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                 time.sleep(args.every)
                 continue
-            if not args.every or rep.added or rep.changed or rep.removed or rep.embedded or rep.errors:
-                print(f"{stamp} {rep}", flush=True)
-            for note in rep.notes if not args.every or rep.added or rep.changed else ():
-                print(f"{stamp} note: {note}", flush=True)
+            worth = not args.every or rep.added or rep.changed or rep.removed or rep.embedded or rep.copied or rep.errors
+            if args.json:
+                if worth:
+                    print(json.dumps({"at": stamp, **rep.to_dict()}, ensure_ascii=False), flush=True)
+            else:
+                if worth:
+                    print(f"{stamp} {rep}", flush=True)
+                for note in rep.notes if not args.every or rep.added or rep.changed else ():
+                    print(f"{stamp} note: {note}", flush=True)
             for e in rep.errors:
                 print(f"{stamp} error: {e}", file=sys.stderr, flush=True)
             if not args.every:
@@ -75,6 +84,29 @@ def cmd_sync(args) -> int:
         return 0
     finally:
         r.close()
+
+
+def _config_time(r: Recall):
+    try:
+        return r.config.path.stat().st_mtime if r.config.path else None
+    except OSError:
+        return None
+
+
+def _reload(r: Recall, seen, stamp: str):
+    """With --every, a config file that changed is read again before the next round. One that no longer
+    loads is reported, and the rounds go on with the one that did."""
+    now = _config_time(r)
+    if now is None or now == seen:
+        return r, seen
+    try:
+        fresh = Recall(load_config(r.config.path))
+    except (ConfigError, ValueError, OSError) as e:
+        print(f"{stamp} error: the config changed but cannot be used ({e}); syncing with the one before", file=sys.stderr, flush=True)
+        return r, now
+    r.close()
+    print(f"{stamp} note: the config changed; read it again", file=sys.stderr, flush=True)
+    return fresh, now
 
 
 def cmd_search(args) -> int:
@@ -139,6 +171,12 @@ def cmd_sources(args) -> int:
 
 
 def cmd_serve(args) -> int:
+    if args.http:
+        from .httpserver import serve_http
+
+        return serve_http(args)
+    if args.allow or args.sync or args.every:
+        raise ValueError("--allow, --sync and --every go with --http")
     from .mcp import Server
 
     recall = _recall(args)  # fail now, with the reason on stderr, not after the handshake on every call
@@ -279,7 +317,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--prune", action="store_true", help="also drop sources no longer in the config, and the documents of a source that found nothing"
     )
     s.add_argument("--no-embed", action="store_true", help="index words now, vectors later")
-    s.add_argument("--every", type=float, metavar="SECONDS", help="keep running, syncing every SECONDS")
+    s.add_argument("--every", type=float, metavar="SECONDS", help="keep running, syncing every SECONDS (a changed config is read again)")
+    s.add_argument("--json", action="store_true", help="the report as one JSON object per round")
     s.set_defaults(fn=cmd_sync)
 
     s = sub.add_parser("search", parents=[common], help="search")
@@ -303,7 +342,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_sources)
 
-    s = sub.add_parser("serve", parents=[common], help="the MCP server, over stdio")
+    s = sub.add_parser("serve", parents=[common], help="the MCP server, over stdio; or, with --http, a JSON server")
+    s.add_argument("--http", metavar="[HOST:]PORT", help="serve JSON over HTTP instead of MCP over stdio (host 127.0.0.1 unless given)")
+    s.add_argument(
+        "--allow",
+        action="append",
+        metavar="PATTERN",
+        help="with --http: serve every recall.toml matching this glob, named by each request (repeatable)",
+    )
+    s.add_argument("--sync", action="store_true", help="with --http: let a request run a sync (POST /sync)")
+    s.add_argument("--every", type=float, metavar="SECONDS", help="with --http: sync every index it serves every SECONDS")
     s.set_defaults(fn=cmd_serve)
 
     s = sub.add_parser("eval", parents=[common], help="measure retrieval on a questions file")

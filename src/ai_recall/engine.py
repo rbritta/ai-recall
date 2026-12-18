@@ -20,7 +20,7 @@ import time
 import threading
 
 from .chunking import MAX_CHARS
-from .config import Config, as_list, load_config
+from .config import Config, as_list, load_config, resolve_path
 from .embedders import EmbedderError, make_embedder
 from .indexing import Indexing
 from .search import (
@@ -35,6 +35,7 @@ from .search import (
     iso,
     make_ref,
     parse_ref,
+    passage_lines,
     query_terms,
     snippet,
 )
@@ -90,6 +91,8 @@ class Recall(Indexing):
         # sources searched by words only (logs, say): their passages are never embedded
         self.words_only = [s["name"] for s in config.sources if s.get("embed") is False]
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
+        # other index files to copy vectors from before embedding: (as written, the path)
+        self.vectors_from = [(p, resolve_path(config.root, p)) for p in as_list(config.embedder.get("vectors_from"))]
         search = config.search
         self.per_doc = int(search.get("per_doc", 2))
         self.common_share = float(search.get("common_share", COMMON_SHARE))
@@ -97,6 +100,7 @@ class Recall(Indexing):
         self.alpha = float(search.get("alpha", 0.6))  # README, "What the evals show": how it was chosen
         self.rrf_k = float(search.get("rrf_k", RRF_K))
         self.pool = int(search.get("pool", 50))
+        self.fold = bool(search.get("fold", True))  # fold a passage a better hit already shows
         self._meaning_down_until = 0.0  # after the embedder fails at query time, searches skip it a while
         self._live_calls: dict[str, _Call] = {}  # the last call to each live source, maybe still running
         self._state_at = None  # what the index holds, per source; reread when the index changes
@@ -127,18 +131,23 @@ class Recall(Indexing):
         if not query:
             return [], []
         sources = as_list(sources)
-        if sources:
-            unknown = [s for s in sources if s not in self.sources]
-            if unknown:
-                raise ValueError(f"unknown sources: {', '.join(unknown)}; known: {', '.join(self.sources) or 'none'}")
         t_since, t_until = parse_when(since), parse_when(until, end=True)
+        warnings: list[str] = []
+        unknown = [s for s in sources if s not in self.sources]
+        if unknown:
+            # a source renamed or removed from the config (or a name a model made up) costs a warning, not
+            # the search: the others are still worth an answer
+            known = ", ".join(self.sources) or "none"
+            sources = [s for s in sources if s in self.sources]
+            if not sources:
+                return [], [f"unknown source(s): {', '.join(unknown)}; nothing searched (known: {known})"]
+            warnings.append(f"unknown source(s): {', '.join(unknown)}; searched the others (known: {known})")
         wanted = [n for n in self.sources if not sources or n in sources]
         indexed = [n for n in wanted if not self.sources[n].live]
         live = [n for n in wanted if self.sources[n].live]
         per_doc = self.per_doc if per_doc is None else per_doc
         pool = self.pool if pool is None else pool
         lists: dict[str, list] = {}
-        warnings: list[str] = []
         live_docs: dict = {}
         if sources and mode != "hybrid" and live:
             warnings.append(f"{', '.join(live)}: a live source is searched in hybrid mode only; left out")
@@ -181,8 +190,10 @@ class Recall(Indexing):
         weights = self.weights([n for n in live if n in lists], meaning="semantic" in lists)
         scores, ranks = fuse(lists, self.fusion, weights, rrf_k=self.rrf_k)
         # at most per_doc passages of one document come first; its others come after everything else, so
-        # one long file does not fill the page and nothing found is thrown away
-        hits, later, per = [], [], {}
+        # one long file does not fill the page and nothing found is thrown away. A passage whose every line
+        # a better hit already shows (a summary repeating its notes, one file copied in two places) is folded
+        # into that hit and leaves its place to the next one
+        hits, later, per, shown = [], [], {}, {}
         for item in sorted(scores, key=lambda i: -scores[i]):
             hit = self._hit(item, live_docs, query, scores[item], ranks[item])
             if hit is None:
@@ -190,10 +201,31 @@ class Recall(Indexing):
             hit.scores = raw.get(item, {})
             doc_id = (hit.source, hit.key)
             per[doc_id] = per.get(doc_id, 0) + 1
-            (later if per_doc and per[doc_id] > per_doc else hits).append(hit)
+            if per_doc and per[doc_id] > per_doc:
+                later.append(hit)
+            elif self._shown(hit, shown):
+                hits.append(hit)
             if len(hits) >= k:
                 break
-        return (hits + later)[:k], warnings
+        for hit in later:
+            if len(hits) >= k:
+                break
+            if self._shown(hit, shown):
+                hits.append(hit)
+        return hits, warnings
+
+    def _shown(self, hit, shown: dict) -> bool:
+        """Whether `hit` goes on the page: False when every line of it is in a hit already there, which then
+        lists it under `also`. `shown` maps each line on the page to the first hit that has it."""
+        lines = passage_lines(hit.text) if self.fold else []
+        if lines and all(ln in shown for ln in lines):
+            owner = shown[lines[0]]
+            owner.also.append(hit.ref)
+            owner.folded.append(hit)
+            return False
+        for ln in lines:
+            shown.setdefault(ln, hit)
+        return True
 
     MEANING_DOWN = "search by meaning is unavailable right now (the embedder did not answer); these results are by words only"
     MEANING_REFUSED = "search by meaning could not take this query ({why}); these results are by words only"

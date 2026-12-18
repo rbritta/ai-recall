@@ -287,6 +287,31 @@ class Store:
             "INSERT OR REPLACE INTO refused(embedder, hash, error, at) VALUES(?, ?, ?, ?)", [(embedder, h, e, now) for h, e in items]
         )
 
+    def copy_vectors(self, other: Path, embedder: str) -> int:
+        """Copy from another index file the vectors `embedder` made for text this index holds and has no
+        vector for: the same text, embedded by the same model, is the same vector. Returns how many."""
+        self.db.commit()  # ATTACH cannot run inside a transaction
+        self.db.execute("ATTACH DATABASE ? AS other", (str(other),))
+        try:
+            row = self.db.execute("SELECT value FROM other.meta WHERE key = 'schema'").fetchone()
+            if row is None or json.loads(row[0]) != SCHEMA_VERSION:
+                raise ValueError("not an index of this version of ai-recall")
+            n = self.db.execute(
+                """INSERT OR IGNORE INTO vectors(embedder, hash, v)
+                   SELECT o.embedder, o.hash, o.v FROM other.vectors o
+                   WHERE o.embedder = ? AND o.hash IN (
+                     SELECT c.hash FROM chunks c
+                     WHERE NOT EXISTS (SELECT 1 FROM vectors x WHERE x.embedder = ? AND x.hash = c.hash))""",
+                (embedder, embedder),
+            ).rowcount
+            self.db.commit()
+            return max(n, 0)
+        except BaseException:
+            self.db.rollback()
+            raise
+        finally:
+            self.db.execute("DETACH DATABASE other")
+
     def vector_embedders(self) -> list[str]:
         return [r[0] for r in self.db.execute("SELECT DISTINCT embedder FROM vectors")]
 

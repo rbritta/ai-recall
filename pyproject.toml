@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-recall"
-version = "0.1.0"
+version = "0.2.0"
 description = "One search over everything you keep - notes, docs, transcripts, logs, chats - by words and by meaning, with a source to cite for every hit. An MCP server, pluggable sources, and retrieval evals."
 readme = "README.md"
 license = "MIT"

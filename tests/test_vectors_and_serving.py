@@ -250,13 +250,14 @@ class Slow:
     timeout = 0.1
 
     def __init__(self, name, config, root):
+        self.name = name
         self.seconds = config.get("seconds", 0.5)
 
     def search(self, query, limit, since, until):
         time.sleep(self.seconds)
         if not self.seconds:
             print("a plugin printing to stdout")
-        return [(Document(key="k", text="slow answer about " + query), 1.0)]
+        return [(Document(key="k", text=f"slow answer about {query} from {self.name}"), 1.0)]
 """
 
 
@@ -499,4 +500,6 @@ def test_equal_scores_come_in_the_same_order_on_any_machine(tmp_path, monkeypatc
     r.sync()
     hits = r.search("same words", mode="keyword")[0]
     r.close()
-    assert [h.ref.split("#")[0] for h in hits] == ["docs:a.md", "docs:b.md", "docs:c.md", "docs:d.md"]
+    # the same text four times is one hit; the order of the others is the same on any machine too
+    assert [h.ref.split("#")[0] for h in hits] == ["docs:a.md"]
+    assert [ref.split("#")[0] for ref in hits[0].also] == ["docs:b.md", "docs:c.md", "docs:d.md"]
