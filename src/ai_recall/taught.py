@@ -17,12 +17,15 @@ What each event does to a document, oldest first:
 
 Who wins: the latest `corrected` or `declared` that still stands; without one, the document chosen most
 often, when it is chosen more often than any other. A tie decides nothing, and nothing is permanent: a
-`chosen` after a `rejected` counts again. A document that is no longer indexed is passed over.
+`chosen` after a `rejected` counts again. A document that is no longer indexed is passed over, except the
+one the latest correction named: while it cannot be shown (deleted, or outside the dates searched), the
+query decides nothing, rather than bring back the document it was corrected away from.
 
 The query is matched as a whole, the way `name_key` folds it, never word by word: "rice" taught to one
 document says nothing about "brown rice". With a query plugin, the query is matched as the plugin rewrites
 it, so "rice 100 g" and "rice 200 g" are one query when the plugin drops quantities; the log keeps what the
-person said. A scope (a person, a team) is searched before the shared one.
+person said. A scope (a person, a team) is searched before the shared one, and a document rejected in a
+scope is not brought back by the shared choices.
 
 The choices are a JSON Lines file the program names in the config (`taught = "taught.jsonl"`), not a table
 in the index: an index rebuilt from scratch loses nothing, and the log can be read, kept in git and merged.
@@ -35,7 +38,7 @@ import os
 import time
 from pathlib import Path
 
-from .search import name_key
+from .search import name_key, parse_ref
 from .store import file_lock
 
 EVENTS = ("chosen", "corrected", "declared", "undone", "rejected")
@@ -63,16 +66,14 @@ class Taught:
                     try:
                         e = json.loads(line)
                         key = (str(e.get("scope") or ""), self.key(str(e["query"])))
-                        source, _, doc = str(e["ref"]).partition(":")
-                        if e["event"] not in EVENTS or not key[1] or not source or not doc:
+                        source, doc, _ = parse_ref(str(e["ref"]))  # a passage's ref names its document
+                        if e["event"] not in EVENTS or not key[1] or not doc:
                             continue
                     except (ValueError, KeyError, TypeError, AttributeError):
                         continue  # a line cut short by a crash, or written by hand: the others still count
                     weight = e.get("weight", 1)
                     weight = weight if isinstance(weight, int) and not isinstance(weight, bool) and weight > 0 else 1
-                    events.setdefault(key, []).append(
-                        {"source": source, "key": doc.partition("#")[0], "event": e["event"], "weight": weight}
-                    )
+                    events.setdefault(key, []).append({"source": source, "key": doc, "event": e["event"], "weight": weight})
         self._events, self._seen = events, seen
 
     def key(self, query: str) -> str:
@@ -83,19 +84,23 @@ class Taught:
         says whether a (source, key) can be shown (indexed, and in the sources and dates searched)."""
         self._load()
         q = self.key(query)
+        rejected: set = set()
         for sc in dict.fromkeys([scope or "", ""]):
-            found = self._decide(self._events.get((sc, q), []), exists)
+            found, out = self._decide(self._events.get((sc, q), []), lambda s, k: (s, k) not in rejected and exists(s, k))
             if found:
                 return found
+            rejected |= out
         return None
 
     @staticmethod
-    def _decide(events: list[dict], exists) -> tuple[str, str] | None:
+    def _decide(events: list[dict], exists) -> tuple[tuple[str, str] | None, set]:
+        """The winner of one scope, or None; and the documents this scope rejected last."""
         state: dict[tuple[str, str], dict] = {}
         for n, e in enumerate(events, 1):
             doc = (e["source"], e["key"])
-            s = state.setdefault(doc, {"items": 0, "said": 0, "strong": 0})
+            s = state.setdefault(doc, {"items": 0, "said": 0, "strong": 0, "rejected": False})
             w, ev = e["weight"], e["event"]
+            s["rejected"] = ev == "rejected"
             if ev == "rejected":
                 s.update(items=0, said=0, strong=0)
             elif ev == "undone":
@@ -108,16 +113,19 @@ class Taught:
                 s.update(items=s["items"] + w, strong=n)
             else:
                 s["items"] += w
-        alive = [(doc, s) for doc, s in state.items() if (s["strong"] or s["items"] + s["said"] > 0) and exists(*doc)]
-        if not alive:
-            return None
-        strong = [(doc, s) for doc, s in alive if s["strong"]]
+        rejected = {doc for doc, s in state.items() if s["rejected"]}
+        strong = [(doc, s) for doc, s in state.items() if s["strong"]]
         if strong:
-            return max(strong, key=lambda x: x[1]["strong"])[0]
+            # the latest correction decides, and while its document cannot be shown, nothing does
+            doc = max(strong, key=lambda x: x[1]["strong"])[0]
+            return (doc if exists(*doc) else None), rejected
+        alive = [(doc, s) for doc, s in state.items() if s["items"] + s["said"] > 0 and exists(*doc)]
+        if not alive:
+            return None, rejected
         alive.sort(key=lambda x: -(x[1]["items"] + x[1]["said"]))
         if len(alive) > 1 and alive[1][1]["items"] + alive[1][1]["said"] >= alive[0][1]["items"] + alive[0][1]["said"]:
-            return None
-        return alive[0][0]
+            return None, rejected
+        return alive[0][0], rejected
 
     def add(self, query: str, ref: str, event: str = "chosen", scope: str | None = None, weight: int = 1) -> dict:
         """Append one event to the log, under a lock other processes respect."""
@@ -137,7 +145,8 @@ class Taught:
         if weight != 1:
             line["weight"] = weight
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with file_lock(self.path.with_name(self.path.name + ".lock"), 30.0, f"another process is writing {self.path.name}"):
+        # a line takes no time to write: a lock held this long is a stuck writer, and the caller should hear it
+        with file_lock(self.path.with_name(self.path.name + ".lock"), 5.0, f"another process is writing {self.path.name}"):
             with open(self.path, "a", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False) + "\n")
         return line

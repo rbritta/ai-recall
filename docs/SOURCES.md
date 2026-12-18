@@ -68,7 +68,7 @@ window = { group = "chat", gap = 1200, max_records = 15, max_chars = 1000 }
 - **Keys.** The `id` field, or the line (`L12`) or position (`r12`) without one. With a glob, every key starts with its file (`2026-12.jsonl:7`), so the keys of one file do not change when another file arrives. Two records with the same key are both kept, the second as `7~2`, and the sync report says so, as it says how many lines were not JSON objects.
 - **Windows.** Chat-like records are too short to mean much one by one ("yes", "sent it"). A `window` joins consecutive records of the same `group` into one document, closed after `gap` seconds of silence or when it holds `max_records` records or `max_chars` characters. Each line is "title: text", so the speaker stays in the text.
 - **sqlite** opens the database read-only and runs `query`; its columns are the fields.
-- **Names.** With `aliases` (or `exact = true`), a query that is a record's title or one of its aliases, as a whole, puts it first, found by the search or not, with `why` = `name` or `alias`. `aliases` turns `exact` on; a window has no aliases. A folder can say `exact = true` too, by its documents' titles. A plugin's `Document(aliases=[...])` does the same for its documents.
+- **Names.** With `aliases` (or `exact = true`), a query that is a record's title or one of its aliases, as a whole, puts it first, found by the search or not, with `why` = `name` or `alias`. `aliases` turns `exact` on; a source with a `window` has no names (a window's title is its chat's, shared by all its windows). A folder can say `exact = true` too, by its documents' titles. A plugin's `Document(aliases=[...])` does the same for its documents.
 
 ## http
 
@@ -190,8 +190,10 @@ class MenuQuery:
         return re.sub(r"\d+\s*(g|ml)\b", " ", query)
 
     def rerank(self, query, hits):
-        """The hits to show, in order: drop or move, do not make new ones. It gets k + max(k, 8) of them."""
+        """The hits to show, in order: drop or move them. Hits it was not given, or gives twice, are left out."""
         return [h for h in hits if not h.title.startswith("Discontinued")]
 ```
 
-Either method may be left out, not both. A document a query names exactly or was taught to find comes first before `rerank` sees the list, and `rerank` may still drop it. An exception, or an answer of the wrong type, is a warning in the search's answer, and the search goes on with the query as written or the hits in its own order. The plugin is built once, when the index is opened. `[search]` refuses keys it does not know, so a plugin's own settings go in a file of its own.
+Either method may be left out, not both. `rerank` gets the best `pool` passages (50 by default, at least twice `k`) before repeats are folded and before `per_doc` spreads documents out, so a passage it drops takes nothing with it; what it keeps is folded and spread as usual, and the first `k` are the answer. A document a query names exactly or was taught to find comes first before `rerank` sees the list, and `rerank` may still drop it. An exception, or an answer of the wrong type, is a warning in the search's answer, and the search goes on with the query as written or the hits in its own order.
+
+The file runs once per process (again when it changes), and the class is built each time the index is opened. A file that cannot be run, a missing class or a constructor that raises is a configuration error, as a bad key is: the index does not open, for a sync either. `[search]` refuses keys it does not know, so a plugin's own settings go in a file of its own.

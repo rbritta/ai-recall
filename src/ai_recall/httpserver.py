@@ -39,6 +39,7 @@ from .config import ConfigError, load_config
 from .embedders import EmbedderError
 from .engine import NotFound, Recall
 from .search import MODES
+from .store import Busy
 
 MAX_BODY = 1 << 20
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -292,6 +293,8 @@ def make_handler(service: Service):
                 return self._reply(200, getattr(service, name)(body))
             except PermissionError as e:
                 return self._reply(403, {"error": str(e)})
+            except Busy as e:  # the taught log held by a stuck writer: try again later
+                return self._reply(503, {"error": str(e)})
             except (NotFound, FileNotFoundError) as e:
                 return self._reply(404, {"error": str(e)})
             except (ValueError, ConfigError, EmbedderError) as e:

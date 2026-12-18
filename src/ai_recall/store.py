@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS refused(embedder TEXT NOT NULL, hash TEXT NOT NULL, e
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vocab USING fts5vocab('chunks_fts', 'row');
 CREATE TABLE IF NOT EXISTS names(doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE, name TEXT NOT NULL, alias INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS names_name ON names(name);
+CREATE INDEX IF NOT EXISTS names_doc ON names(doc_id);
 """.format(vectors=VECTORS)
 
 

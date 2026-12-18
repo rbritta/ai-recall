@@ -15,16 +15,19 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import os
 import sqlite3
 import sys
 import time
 import threading
+import weakref
 
 from .chunking import MAX_CHARS
 from .config import Config, ConfigError, as_list, load_config, resolve_path
 from .embedders import EmbedderError, make_embedder
 from .indexing import Indexing
 from .search import (
+    COMMON_MIN,
     COMMON_SHARE,
     MODES,
     RRF_K,
@@ -84,22 +87,54 @@ def place_uri(uri: str, start: int | None, end: int | None) -> str:
     return uri
 
 
+def _rewriter(recall):
+    """The plugin's rewrite, for the taught log's keys, held without a reference cycle: a Recall nobody
+    closed is let go, and its index file with it, as soon as nothing uses it."""
+    ref = weakref.ref(recall)
+
+    def rewrite(query):
+        r = ref()
+        return (r._rewrite(query, []) or query) if r is not None else query
+
+    return rewrite
+
+
+_PLUGIN_MODULES: dict = {}  # (path, mtime, size) -> module: a server that opens the index again does not run it again
+
+
 def load_plugin(search: dict, root):
     """The query plugin `[search] plugin` names: a .py file with a class (`plugin_class`, "Plugin" by default)
     built as Plugin(search, root), with `rewrite(query) -> str` (what to search for) and `rerank(query, hits)
-    -> hits` (drop or reorder what was found), either one or both. docs/SOURCES.md has the contract."""
+    -> hits` (drop or reorder what was found), either one or both. docs/SOURCES.md has the contract. One that
+    cannot be loaded is a configuration error, like any other."""
     path = resolve_path(root, search["plugin"])
     if not path.is_file():
         raise ConfigError(f"[search] plugin: no file at {path}")
-    name = f"ai_recall_query_plugin_{abs(hash(str(path)))}"
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    cls = getattr(mod, search.get("plugin_class", "Plugin"), None)
-    if cls is None:
-        raise ConfigError(f"[search] plugin: {path.name} has no class {search.get('plugin_class', 'Plugin')!r}")
-    plugin = cls(dict(search), root)
+    if path.suffix.lower() != ".py":
+        raise ConfigError(f"[search] plugin: {path.name} is not a .py file")
+    st = path.stat()
+    stamp = (str(path), st.st_mtime_ns, st.st_size)
+    mod = _PLUGIN_MODULES.get(stamp)
+    if mod is None:
+        name = f"ai_recall_query_plugin_{len(_PLUGIN_MODULES)}_{os.getpid()}"
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod  # a dataclass in the plugin looks its module up while it is being run
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as e:
+            raise ConfigError(f"[search] plugin: {path.name} failed to load: {type(e).__name__}: {e}") from None
+        finally:
+            sys.modules.pop(name, None)
+        _PLUGIN_MODULES[stamp] = mod
+    class_name = search.get("plugin_class", "Plugin")
+    cls = getattr(mod, class_name, None)
+    if not isinstance(cls, type):
+        raise ConfigError(f"[search] plugin: {path.name} has no class {class_name!r}")
+    try:
+        plugin = cls(dict(search), root)
+    except Exception as e:
+        raise ConfigError(f"[search] plugin: {class_name}(search, root) failed: {type(e).__name__}: {e}") from None
     if not (callable(getattr(plugin, "rewrite", None)) or callable(getattr(plugin, "rerank", None))):
         raise ConfigError(f"[search] plugin: {path.name} needs rewrite or rerank")
     return plugin
@@ -114,12 +149,12 @@ class Recall(Indexing):
         self.sources = {s["name"]: make_source(s, config.root) for s in config.sources}
         self.vectors = VectorIndex(config.search.get("vectors", "float32"))
         self.plugin = load_plugin(config.search, config.root) if config.search.get("plugin") else None
+        # other index files to copy vectors from before embedding: (as written, the path)
+        self.vectors_from = [(p, resolve_path(config.root, p)) for p in as_list(config.embedder.get("vectors_from"))]
         self.store = Store(config.index)
         # sources searched by words only (logs, say): their passages are never embedded
         self.words_only = [s["name"] for s in config.sources if s.get("embed") is False]
         self.max_chars = int(config.search.get("max_chars", MAX_CHARS))
-        # other index files to copy vectors from before embedding: (as written, the path)
-        self.vectors_from = [(p, resolve_path(config.root, p)) for p in as_list(config.embedder.get("vectors_from"))]
         search = config.search
         self.per_doc = int(search.get("per_doc", 2))
         self.common_share = float(search.get("common_share", COMMON_SHARE))
@@ -129,7 +164,8 @@ class Recall(Indexing):
         self.pool = int(search.get("pool", 50))
         self.fold = bool(search.get("fold", True))  # fold a passage a better hit already shows
         self.typos = bool(search.get("typos", False))  # a word the index lacks is also searched as its nearest
-        self.taught = Taught(config.taught, lambda q: self._rewrite(q, []) or q) if config.taught else None
+        self.taught = Taught(config.taught, _rewriter(self)) if config.taught else None
+        self._typo_cache: dict = {}
         self._meaning_down_until = 0.0  # after the embedder fails at query time, searches skip it a while
         self._live_calls: dict[str, _Call] = {}  # the last call to each live source, maybe still running
         self._state_at = None  # what the index holds, per source; reread when the index changes
@@ -192,13 +228,13 @@ class Recall(Indexing):
         if never:
             # an index nobody synced answers "no results", and the agent would take that for "nothing says so"
             warnings.append(f"{', '.join(never)}: never indexed, so not searched (run ai-recall sync)")
-        _, terms = query_terms(query)
+        phrases, terms = query_terms(query)
         fixes: dict[str, str] = {}
         common: set[str] = set()
         if indexed and mode in ("keyword", "hybrid"):
             counts, total = self.store.term_counts(terms)
             common = common_terms(terms, counts, total, self.common_share)
-            fixes = self._fixes(terms, counts) if self.typos else {}
+            fixes = self._fixes(terms, counts, total) if self.typos else {}
             match = fts_query(query, common, add=fixes.values())
             if match:
                 try:
@@ -230,46 +266,53 @@ class Recall(Indexing):
         scores, ranks = fuse(lists, self.fusion, weights, rrf_k=self.rrf_k)
         # what a query was taught to find, then what is named by it, come before everything else, found by
         # the search or not: a name is not a guess (search by meaning has none of this)
-        front = self._front(said, query, scope, indexed, t_since, t_until) if mode != "semantic" and indexed else []
+        front = self._front(said, query, scope, indexed, t_since, t_until, warnings) if mode != "semantic" and indexed else []
         top = max(scores.values(), default=1.0)
         order = list(dict.fromkeys([item for item, _ in front] + sorted(scores, key=lambda i: -scores[i])))
         why_front = dict(front)
-        need = [t for t in terms if t not in common] or terms
-        rerank = callable(getattr(self.plugin, "rerank", None))
-        want = k + max(k, 8) if rerank else k  # the plugin may drop some: room for the ones after them
+        # the words a hit is checked for: the query's less common words, and a quoted phrase's own words
+        need = [t for t in terms if t not in common] or terms or [w for p in phrases for w in name_key(p).split()]
+
+        def found():
+            for item in order:
+                hit = self._hit(item, live_docs, query, scores.get(item, top), dict(ranks.get(item, {})))
+                if hit is None:
+                    continue
+                hit.scores = raw.get(item, {})
+                if item in why_front:
+                    hit.why = why_front[item]
+                    hit.ranks[hit.why] = 1
+                else:
+                    hit.why = why_words(need, fixes, f"{hit.title}\n{hit.heading}\n{hit.text}")
+                yield hit
+
+        candidates = found()
+        if callable(getattr(self.plugin, "rerank", None)):
+            # the plugin sees the passages before repeats are folded and before per_doc: what it drops takes
+            # nothing else with it, and what it keeps is folded and spread as usual
+            candidates = self._rerank(said, [h for _, h in zip(range(max(pool, k * 2)), candidates)], warnings)
         # at most per_doc passages of one document come first; its others come after everything else, so
         # one long file does not fill the page and nothing found is thrown away. A passage whose every line
         # a better hit already shows (a summary repeating its notes, one file copied in two places) is folded
         # into that hit and leaves its place to the next one
         hits, later, per, shown = [], [], {}, {}
-        for item in order:
-            hit = self._hit(item, live_docs, query, scores.get(item, top), dict(ranks.get(item, {})))
-            if hit is None:
-                continue
-            hit.scores = raw.get(item, {})
-            if item in why_front:
-                hit.why = why_front[item]
-                hit.ranks[hit.why] = 1
-            else:
-                hit.why = why_words(need, fixes, f"{hit.title}\n{hit.heading}\n{hit.text}")
+        for hit in candidates:
             doc_id = (hit.source, hit.key)
             per[doc_id] = per.get(doc_id, 0) + 1
             if per_doc and per[doc_id] > per_doc:
                 later.append(hit)
             elif self._shown(hit, shown):
                 hits.append(hit)
-            if len(hits) >= want:
+            if len(hits) >= k:
                 break
         for hit in later:
-            if len(hits) >= want:
+            if len(hits) >= k:
                 break
             if self._shown(hit, shown):
                 hits.append(hit)
-        if rerank:
-            hits = self._rerank(said, hits, warnings)
-        return hits[:k], warnings
+        return hits, warnings
 
-    def _front(self, said, query, scope, indexed, t_since, t_until) -> list[tuple[tuple, str]]:
+    def _front(self, said, query, scope, indexed, t_since, t_until, warnings) -> list[tuple[tuple, str]]:
         """(item, why) to put first: the taught choice, then the documents whose title or alias the query is."""
         out = []
         if self.taught is not None:
@@ -277,7 +320,12 @@ class Recall(Indexing):
             def shown(source, key):
                 return source in indexed and self.store.first_chunk(source, key, indexed, t_since, t_until) is not None
 
-            won = self.taught.winner(said, scope, shown)
+            try:
+                won = self.taught.winner(said, scope, shown)
+            except OSError as e:  # a log nobody can read costs its choices, not the search
+                self.log(f"taught: {self.taught.path}: {e}")
+                warnings.append("the log of taught choices could not be read; searched without it")
+                won = None
             if won:
                 out.append((("c", self.store.first_chunk(*won, indexed, t_since, t_until)), "taught"))
         name = name_key(query)
@@ -289,21 +337,32 @@ class Recall(Indexing):
 
     TYPO_MIN = 4  # shorter words are left alone: one letter off turns them into other words
 
-    def _fixes(self, terms, counts) -> dict[str, str]:
+    def _fixes(self, terms, counts, total) -> dict[str, str]:
         """For each word the index does not have, the closest word it has: one edit off for words up to 7
-        letters, two for longer ones, the same first letter, and the most common one among the closest."""
+        letters, two for longer ones, the same first letter, and the most common one among the closest. A
+        word too common to be searched (`common_share`) is no fix. Remembered until the index changes."""
+        generation = self.store.generation()
+        if self._typo_cache.get("generation") != generation:
+            self._typo_cache = {"generation": generation}
         out = {}
+        too_common = max(self.common_share * total, COMMON_MIN)  # as `common_terms` measures it
         for t in terms:
             if counts.get(t) or len(t) < self.TYPO_MIN or t.isdigit():
                 continue
-            limit = 1 if len(t) <= 7 else 2
-            best = None
-            for word, n in self.store.words_like(t, len(t) - limit, len(t) + limit):
-                d = edit_distance(t, word, limit)
-                if d <= limit and (best is None or (d, -n, word) < best):
-                    best = (d, -n, word)
-            if best:
-                out[t] = best[2]
+            if t not in self._typo_cache:
+                limit = 1 if len(t) <= 7 else 2
+                best = None
+                for word, n in self.store.words_like(t, len(t) - limit, len(t) + limit):
+                    if n > too_common:
+                        continue
+                    d = edit_distance(t, word, limit)
+                    if d <= limit and (best is None or (d, -n, word) < best):
+                        best = (d, -n, word)
+                if len(self._typo_cache) > 10_000:
+                    self._typo_cache = {"generation": generation}
+                self._typo_cache[t] = best[2] if best else None
+            if self._typo_cache[t]:
+                out[t] = self._typo_cache[t]
         return out
 
     def _rewrite(self, query: str, warnings: list) -> str:
@@ -331,7 +390,9 @@ class Recall(Indexing):
             out = list(out)
             if not all(isinstance(h, Hit) for h in out):
                 raise TypeError("rerank must return hits")
-            return out
+            # only the hits it was given, each once: a plugin reorders and drops, it does not find
+            given, seen = {id(h) for h in hits}, set()
+            return [h for h in out if id(h) in given and not (id(h) in seen or seen.add(id(h)))]
         except Exception as e:
             self.log(f"query plugin: rerank: {type(e).__name__}: {e}")
             warnings.append(f"the query plugin failed ({type(e).__name__}); results in the search's own order")
@@ -347,6 +408,11 @@ class Recall(Indexing):
         source, key, _ = parse_ref(ref)
         if source not in self.sources:
             raise ValueError(f"{ref}: no source {source!r} in the configuration; known: {', '.join(self.sources) or 'none'}")
+        if self.sources[source].live:
+            raise ValueError(f"{ref}: {source} is a live source; only an indexed document can be taught")
+        # a choice names a document that is there; taking one back (undone, rejected) works after it is gone
+        if event in ("chosen", "corrected", "declared") and self.store.first_chunk(source, key) is None:
+            raise ValueError(f"{ref}: no such document in the index (run ai-recall sync, or check the key)")
         line = self.taught.add(query, f"{source}:{key}", event, scope, weight)
         indexed = [n for n in self.sources if not self.sources[n].live]
         won = self.taught.winner(line["query"], scope, lambda s, k: s in indexed and self.store.first_chunk(s, k) is not None)

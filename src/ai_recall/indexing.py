@@ -144,8 +144,8 @@ class Indexing:
         """What an exact query finds this document by: its title and aliases, when its source says `exact`
         (which `aliases` turns on), or when the document carries aliases of its own."""
         cfg = getattr(src, "config", None) or {}
-        if not cfg.get("exact", bool(cfg.get("aliases")) or bool(doc.aliases)):
-            return []
+        if cfg.get("window") or not cfg.get("exact", bool(cfg.get("aliases")) or bool(doc.aliases)):
+            return []  # a window's title is its chat's name, shared by every window of it: not a name of one
         out = {}
         for text, alias in [(doc.title, False)] + [(a, True) for a in doc.aliases]:
             key = name_key(text)
