@@ -46,7 +46,8 @@ class Running:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:  # an error answer left open is a ResourceWarning, an error under pytest on Python 3.14
+                return e.code, json.loads(e.read())
 
     def close(self):
         self.server.shutdown()
