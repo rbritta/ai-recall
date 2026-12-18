@@ -10,6 +10,10 @@
 At most `per_doc` chunks of one document come first; its other chunks come after everything else, so one
 long file does not fill the page and nothing found is thrown away. A passage whose every line already came
 in a better hit is folded into it (`also`), so the page is not spent twice on the same text.
+
+Before all of them, when the index has them: the document a query was taught to find (taught.py), then the
+documents whose title or alias is the query itself. Each hit says `why` it came: "taught", "name", "alias",
+"all words", "some words", "typo" or "meaning".
 """
 
 from __future__ import annotations
@@ -40,6 +44,12 @@ COMMON_SHARE = 0.15
 COMMON_MIN = 5
 
 
+def name_key(s: str) -> str:
+    """A name as compared for an exact match: folded, its words joined by one space. "Coffee, Filtered" and
+    "coffee filtered" are the same name; "coffee" is not "coffee filtered"."""
+    return " ".join(TOKEN.findall(fold(s or "")))
+
+
 def query_terms(query: str) -> tuple[list[str], list[str]]:
     """(phrases, terms) of a query: quoted phrases kept whole, the rest as folded tokens.
 
@@ -55,11 +65,45 @@ def query_terms(query: str) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(phrases)), list(dict.fromkeys(terms))
 
 
-def fts_query(query: str, drop: set[str] | frozenset = frozenset()) -> str:
-    """The FTS5 MATCH for a query: phrases and terms OR-ed, without the terms in `drop`."""
+def fts_query(query: str, drop: set[str] | frozenset = frozenset(), add=()) -> str:
+    """The FTS5 MATCH for a query: phrases and terms OR-ed, without the terms in `drop`, with the terms in
+    `add` (a misspelled word's correction)."""
     phrases, terms = query_terms(query)
     parts = [f'"{p}"' for p in phrases] + [f'"{t}"' for t in terms if t not in drop]
+    parts += [f'"{t}"' for t in dict.fromkeys(add) if t not in terms]
     return " OR ".join(parts)
+
+
+def why_words(terms: list[str], fixes: dict[str, str], text: str) -> str:
+    """Why a passage came, by the words it shares with the query: "all words", "typo" (all of them, some
+    only as a misspelled word's correction), "some words", or "meaning" (none: search by meaning, or a live
+    source, found it)."""
+    have = set(TOKEN.findall(fold(text)))
+    plain = [t for t in terms if t in have]
+    fixed = [t for t in terms if t not in have and fixes.get(t) in have]
+    if terms and len(plain) == len(terms):
+        return "all words"
+    if fixed and len(plain) + len(fixed) == len(terms):
+        return "typo"
+    return "some words" if plain or fixed else "meaning"
+
+
+def edit_distance(a: str, b: str, limit: int) -> int:
+    """Edits (insert, delete, replace, swap two neighbours) from `a` to `b`; limit + 1 once past `limit`."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    prev2, prev = None, list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if prev2 is not None and i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        if min(cur) > limit:
+            return limit + 1
+        prev2, prev = prev, cur
+    return prev[-1]
 
 
 def common_terms(terms: list[str], counts: dict[str, int], total: int, share: float = COMMON_SHARE) -> set[str]:
@@ -149,6 +193,7 @@ class Hit:
     ord: int | None = None
     also: list = field(default_factory=list)  # refs of later hits whose every line this one already shows
     folded: list = field(default_factory=list, repr=False)  # those hits, for an eval to credit
+    why: str = ""  # taught, name, alias, all words, some words, typo or meaning
 
     def to_dict(self, with_text: bool = True) -> dict:
         d = {
@@ -167,6 +212,8 @@ class Hit:
         }
         if self.also:
             d["also"] = list(self.also)
+        if self.why:
+            d["why"] = self.why
         if with_text:
             d["text"] = self.text
         return d

@@ -265,6 +265,33 @@ class Memory(LiveSource):
 
 A folder's documents are dated by their files' modification time, which a fresh `git clone` sets to the time of the clone. Refs by line move when a document is edited: for an eval over documents that change, a `contains` target outlives a `relevant` ref, and the eval reports a `relevant` ref that names nothing in the index.
 
+## Catalogs: names, taught choices, typos
+
+A catalog (a menu, products, a team's people) is searched by what things are called, and a person's words for them are not in the text: "the usual", a nickname, a misspelling. Four things help, each off until asked for.
+
+```toml
+taught = "taught.jsonl"              # the log of taught choices, relative to this file
+
+[[sources]]
+name = "menu"
+kind = "jsonl"
+path = "menu.jsonl"
+title = "name"
+text = "{name}. {description}"
+aliases = "nicknames"                # a list, or text with one per line or "|" between
+
+[search]
+typos = true                         # a word the index lacks is also searched as the closest word it has
+plugin = "menu_plugin.py"            # rewrite the query, or reorder what was found
+```
+
+- **Names said exactly.** A query that is a document's title or one of its `aliases`, as a whole (case, accents and punctuation folded), puts that document first, whether the search found it or not: "latte" finds the Latte before the Iced latte, and "gibraltar" finds the Cortado that has it as an alias. A source with `aliases` turns this on; `exact = true` turns it on by titles alone. A word of a name is not the name: "flat" is searched as usual.
+- **Taught choices.** A program that sees which hit a person took tells the index, and the next time that query finds it first: `ai-recall teach "the usual" menu:5`, `POST /teach` (with `serve --http --teach`) or `Recall.teach()`. A correction decides at once (`--event corrected`); otherwise the document chosen most often wins, and a tie decides nothing. `--scope ana` keeps a choice to Ana's searches, which pass `scope`; hers come before the shared ones. The log is JSON Lines next to the config, not part of the index: a rebuilt index loses nothing, and the log can be read, kept in git and merged. A document that is no longer indexed is passed over.
+- **Typos.** With `typos = true`, a word of four letters or more that no passage has is searched as the closest one that some passage has, with the same first letter: one edit away up to seven letters, two from eight, the more common one on a tie.
+- **A query plugin.** A class in a .py file, with `rewrite(query)` (drop a quantity, expand a house abbreviation) and `rerank(query, hits)` (drop what the program can never use), either or both. Taught choices are matched as the plugin rewrites the query, so "rice 100 g" and "rice 200 g" are one query. A plugin that raises costs a warning, not the search. [docs/SOURCES.md](https://github.com/rbritta/ai-recall/blob/main/docs/SOURCES.md#query-plugin) has the contract.
+
+Every hit says why it was found, in `why`: `taught`, `name`, `alias`, `all words`, `typo`, `some words` or `meaning`. A program can trust the first three and ask the person about the others. It is in `search --json` and over HTTP, not in the MCP tools' answers.
+
 ## Embedders
 
 | kind | what | notes |
@@ -299,10 +326,11 @@ ai-recall serve --http 8493 --allow "/srv/teams/*/recall.toml" --sync --every 60
 
 | request | body | answer |
 |---|---|---|
-| `POST /search` | `query`, and optionally `k`, `mode`, `sources`, `since`, `until`, `text` (false leaves the full text out) | `results` (as `search --json`, with `key`, and `text` unless asked not to) and `warnings` |
+| `POST /search` | `query`, and optionally `k`, `mode`, `sources`, `since`, `until`, `scope` (whose taught choices), `text` (false leaves the full text out) | `results` (as `search --json`, with `key`, `why`, and `text` unless asked not to) and `warnings` |
 | `POST /open` | `ref`, `context` | as `open --json` |
 | `POST /sources` | | `sources`, and `last_sync`: the report of the last sync this server ran |
 | `POST /sync` | | the report, as `sync --json` (only with `--sync`) |
+| `POST /teach` | `query`, `ref`, and optionally `event`, `scope` | the line written to the log and the query's `winner` now (only with `--teach`) |
 | `GET /health` | | `ok`, `version`, and each index it has opened |
 
 With `--allow`, every request names its index with `config`, the path of a `recall.toml` that matches one of the patterns; a config that appears later is served without a restart, and one that changes is read again. A search never waits for a sync, and syncs run one at a time across all the indexes: a request for a sync already running waits for it and gets its report. `--every` syncs every index the patterns match. It listens on 127.0.0.1 unless given a host, and has no authentication: anyone who can reach the port reads every index it serves.
@@ -344,7 +372,11 @@ common_share = 0.15          # drop query terms found in more than this share of
 max_chars = 1200             # passage size
 vectors = "float32"          # in memory; "float16" halves it, at about 25 times the search time
 fold = true                  # fold a passage whose every line a better hit already shows
+typos = false                # search a word the index lacks as the closest word it has
+plugin = "plugin.py"         # optional: a query plugin (rewrite, rerank); plugin_class names its class
 ```
+
+`taught = "taught.jsonl"`, at the top, names the log of taught choices ([Catalogs](#catalogs-names-taught-choices-typos)).
 
 The file is found by `--config`, then `$AI_RECALL_CONFIG`, then `recall.toml` in the working folder or any folder above it. A key it does not know is refused with the closest one it does, and a value out of range says what range it takes.
 

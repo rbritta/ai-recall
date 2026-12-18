@@ -13,6 +13,7 @@ r.close()
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import sqlite3
 import sys
@@ -20,7 +21,7 @@ import time
 import threading
 
 from .chunking import MAX_CHARS
-from .config import Config, as_list, load_config, resolve_path
+from .config import Config, ConfigError, as_list, load_config, resolve_path
 from .embedders import EmbedderError, make_embedder
 from .indexing import Indexing
 from .search import (
@@ -30,17 +31,21 @@ from .search import (
     Hit,
     VectorIndex,
     common_terms,
+    edit_distance,
     fts_query,
     fuse,
     iso,
     make_ref,
+    name_key,
     parse_ref,
     passage_lines,
     query_terms,
     snippet,
+    why_words,
 )
 from .sources import Document, make_source
 from .store import Store
+from .taught import Taught
 from .times import parse_when
 
 
@@ -79,6 +84,27 @@ def place_uri(uri: str, start: int | None, end: int | None) -> str:
     return uri
 
 
+def load_plugin(search: dict, root):
+    """The query plugin `[search] plugin` names: a .py file with a class (`plugin_class`, "Plugin" by default)
+    built as Plugin(search, root), with `rewrite(query) -> str` (what to search for) and `rerank(query, hits)
+    -> hits` (drop or reorder what was found), either one or both. docs/SOURCES.md has the contract."""
+    path = resolve_path(root, search["plugin"])
+    if not path.is_file():
+        raise ConfigError(f"[search] plugin: no file at {path}")
+    name = f"ai_recall_query_plugin_{abs(hash(str(path)))}"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    cls = getattr(mod, search.get("plugin_class", "Plugin"), None)
+    if cls is None:
+        raise ConfigError(f"[search] plugin: {path.name} has no class {search.get('plugin_class', 'Plugin')!r}")
+    plugin = cls(dict(search), root)
+    if not (callable(getattr(plugin, "rewrite", None)) or callable(getattr(plugin, "rerank", None))):
+        raise ConfigError(f"[search] plugin: {path.name} needs rewrite or rerank")
+    return plugin
+
+
 class Recall(Indexing):
     def __init__(self, config: Config, log=None):
         self.config = config
@@ -87,6 +113,7 @@ class Recall(Indexing):
         self.embedder = make_embedder(config.embedder, config.root)
         self.sources = {s["name"]: make_source(s, config.root) for s in config.sources}
         self.vectors = VectorIndex(config.search.get("vectors", "float32"))
+        self.plugin = load_plugin(config.search, config.root) if config.search.get("plugin") else None
         self.store = Store(config.index)
         # sources searched by words only (logs, say): their passages are never embedded
         self.words_only = [s["name"] for s in config.sources if s.get("embed") is False]
@@ -101,6 +128,8 @@ class Recall(Indexing):
         self.rrf_k = float(search.get("rrf_k", RRF_K))
         self.pool = int(search.get("pool", 50))
         self.fold = bool(search.get("fold", True))  # fold a passage a better hit already shows
+        self.typos = bool(search.get("typos", False))  # a word the index lacks is also searched as its nearest
+        self.taught = Taught(config.taught, lambda q: self._rewrite(q, []) or q) if config.taught else None
         self._meaning_down_until = 0.0  # after the embedder fails at query time, searches skip it a while
         self._live_calls: dict[str, _Call] = {}  # the last call to each live source, maybe still running
         self._state_at = None  # what the index holds, per source; reread when the index changes
@@ -121,18 +150,24 @@ class Recall(Indexing):
 
     # search ---------------------------------------------------------------------------------------
 
-    def search(self, query: str, k: int = 8, mode: str = "hybrid", sources=None, since=None, until=None, per_doc=None, pool=None):
+    def search(
+        self, query: str, k: int = 8, mode: str = "hybrid", sources=None, since=None, until=None, per_doc=None, pool=None, scope=None
+    ):
         """The best `k` hits. Returns (hits, warnings): a list that could not be had (the embedder down, a
         live source failing) is a warning, and the search goes on with the others. Warnings go to the model:
-        they say what happened, and the details (addresses, paths) go to the log."""
+        they say what happened, and the details (addresses, paths) go to the log. `scope` (a person, a
+        team) picks whose taught choices come first (taught.py)."""
         if mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
-        query = (query or "").replace("\0", " ").strip()
+        said = query = (query or "").replace("\0", " ").strip()
         if not query:
             return [], []
         sources = as_list(sources)
         t_since, t_until = parse_when(since), parse_when(until, end=True)
         warnings: list[str] = []
+        query = self._rewrite(query, warnings)
+        if not query:
+            return [], warnings
         unknown = [s for s in sources if s not in self.sources]
         if unknown:
             # a source renamed or removed from the config (or a name a model made up) costs a warning, not
@@ -140,7 +175,7 @@ class Recall(Indexing):
             known = ", ".join(self.sources) or "none"
             sources = [s for s in sources if s in self.sources]
             if not sources:
-                return [], [f"unknown source(s): {', '.join(unknown)}; nothing searched (known: {known})"]
+                return [], [*warnings, f"unknown source(s): {', '.join(unknown)}; nothing searched (known: {known})"]
             warnings.append(f"unknown source(s): {', '.join(unknown)}; searched the others (known: {known})")
         wanted = [n for n in self.sources if not sources or n in sources]
         indexed = [n for n in wanted if not self.sources[n].live]
@@ -157,10 +192,14 @@ class Recall(Indexing):
         if never:
             # an index nobody synced answers "no results", and the agent would take that for "nothing says so"
             warnings.append(f"{', '.join(never)}: never indexed, so not searched (run ai-recall sync)")
+        _, terms = query_terms(query)
+        fixes: dict[str, str] = {}
+        common: set[str] = set()
         if indexed and mode in ("keyword", "hybrid"):
-            _, terms = query_terms(query)
             counts, total = self.store.term_counts(terms)
-            match = fts_query(query, common_terms(terms, counts, total, self.common_share))
+            common = common_terms(terms, counts, total, self.common_share)
+            fixes = self._fixes(terms, counts) if self.typos else {}
+            match = fts_query(query, common, add=fixes.values())
             if match:
                 try:
                     lists["keyword"] = [(("c", cid), -bm25) for cid, bm25 in self.store.keyword(match, pool, indexed, t_since, t_until)]
@@ -189,30 +228,129 @@ class Recall(Indexing):
                 raw.setdefault(item, {})[name] = round(float(score), 4)
         weights = self.weights([n for n in live if n in lists], meaning="semantic" in lists)
         scores, ranks = fuse(lists, self.fusion, weights, rrf_k=self.rrf_k)
+        # what a query was taught to find, then what is named by it, come before everything else, found by
+        # the search or not: a name is not a guess (search by meaning has none of this)
+        front = self._front(said, query, scope, indexed, t_since, t_until) if mode != "semantic" and indexed else []
+        top = max(scores.values(), default=1.0)
+        order = list(dict.fromkeys([item for item, _ in front] + sorted(scores, key=lambda i: -scores[i])))
+        why_front = dict(front)
+        need = [t for t in terms if t not in common] or terms
+        rerank = callable(getattr(self.plugin, "rerank", None))
+        want = k + max(k, 8) if rerank else k  # the plugin may drop some: room for the ones after them
         # at most per_doc passages of one document come first; its others come after everything else, so
         # one long file does not fill the page and nothing found is thrown away. A passage whose every line
         # a better hit already shows (a summary repeating its notes, one file copied in two places) is folded
         # into that hit and leaves its place to the next one
         hits, later, per, shown = [], [], {}, {}
-        for item in sorted(scores, key=lambda i: -scores[i]):
-            hit = self._hit(item, live_docs, query, scores[item], ranks[item])
+        for item in order:
+            hit = self._hit(item, live_docs, query, scores.get(item, top), dict(ranks.get(item, {})))
             if hit is None:
                 continue
             hit.scores = raw.get(item, {})
+            if item in why_front:
+                hit.why = why_front[item]
+                hit.ranks[hit.why] = 1
+            else:
+                hit.why = why_words(need, fixes, f"{hit.title}\n{hit.heading}\n{hit.text}")
             doc_id = (hit.source, hit.key)
             per[doc_id] = per.get(doc_id, 0) + 1
             if per_doc and per[doc_id] > per_doc:
                 later.append(hit)
             elif self._shown(hit, shown):
                 hits.append(hit)
-            if len(hits) >= k:
+            if len(hits) >= want:
                 break
         for hit in later:
-            if len(hits) >= k:
+            if len(hits) >= want:
                 break
             if self._shown(hit, shown):
                 hits.append(hit)
-        return hits, warnings
+        if rerank:
+            hits = self._rerank(said, hits, warnings)
+        return hits[:k], warnings
+
+    def _front(self, said, query, scope, indexed, t_since, t_until) -> list[tuple[tuple, str]]:
+        """(item, why) to put first: the taught choice, then the documents whose title or alias the query is."""
+        out = []
+        if self.taught is not None:
+
+            def shown(source, key):
+                return source in indexed and self.store.first_chunk(source, key, indexed, t_since, t_until) is not None
+
+            won = self.taught.winner(said, scope, shown)
+            if won:
+                out.append((("c", self.store.first_chunk(*won, indexed, t_since, t_until)), "taught"))
+        name = name_key(query)
+        if name and self.store.has_names():
+            for cid, alias in self.store.named(name, indexed, t_since, t_until):
+                if all(item != ("c", cid) for item, _ in out):
+                    out.append((("c", cid), "alias" if alias else "name"))
+        return out
+
+    TYPO_MIN = 4  # shorter words are left alone: one letter off turns them into other words
+
+    def _fixes(self, terms, counts) -> dict[str, str]:
+        """For each word the index does not have, the closest word it has: one edit off for words up to 7
+        letters, two for longer ones, the same first letter, and the most common one among the closest."""
+        out = {}
+        for t in terms:
+            if counts.get(t) or len(t) < self.TYPO_MIN or t.isdigit():
+                continue
+            limit = 1 if len(t) <= 7 else 2
+            best = None
+            for word, n in self.store.words_like(t, len(t) - limit, len(t) + limit):
+                d = edit_distance(t, word, limit)
+                if d <= limit and (best is None or (d, -n, word) < best):
+                    best = (d, -n, word)
+            if best:
+                out[t] = best[2]
+        return out
+
+    def _rewrite(self, query: str, warnings: list) -> str:
+        fn = getattr(self.plugin, "rewrite", None)
+        if not callable(fn):
+            return query
+        try:
+            out = fn(query)
+        except Exception as e:  # a plugin's bug costs a warning, not the search
+            self.log(f"query plugin: rewrite: {type(e).__name__}: {e}")
+            warnings.append(f"the query plugin failed ({type(e).__name__}); searched the query as written")
+            return query
+        if out is None:
+            return query
+        if not isinstance(out, str):
+            warnings.append("the query plugin did not return text; searched the query as written")
+            return query
+        return out.replace("\0", " ").strip()
+
+    def _rerank(self, query: str, hits: list, warnings: list) -> list:
+        try:
+            out = self.plugin.rerank(query, list(hits))
+            if out is None:
+                return hits
+            out = list(out)
+            if not all(isinstance(h, Hit) for h in out):
+                raise TypeError("rerank must return hits")
+            return out
+        except Exception as e:
+            self.log(f"query plugin: rerank: {type(e).__name__}: {e}")
+            warnings.append(f"the query plugin failed ({type(e).__name__}); results in the search's own order")
+            return hits
+
+    # teaching -------------------------------------------------------------------------------------
+
+    def teach(self, query: str, ref: str, event: str = "chosen", scope: str | None = None, weight: int = 1) -> dict:
+        """Tell the index which document `query` meant (taught.py): appended to the log the config names in
+        `taught`. Returns the line written, and what the query finds first now (`winner`, a ref or None)."""
+        if self.taught is None:
+            raise ConfigError('nothing to teach: name a log in the config, e.g. taught = "taught.jsonl"')
+        source, key, _ = parse_ref(ref)
+        if source not in self.sources:
+            raise ValueError(f"{ref}: no source {source!r} in the configuration; known: {', '.join(self.sources) or 'none'}")
+        line = self.taught.add(query, f"{source}:{key}", event, scope, weight)
+        indexed = [n for n in self.sources if not self.sources[n].live]
+        won = self.taught.winner(line["query"], scope, lambda s, k: s in indexed and self.store.first_chunk(s, k) is not None)
+        return {**line, "winner": f"{won[0]}:{won[1]}" if won else None}
 
     def _shown(self, hit, shown: dict) -> bool:
         """Whether `hit` goes on the page: False when every line of it is in a hit already there, which then

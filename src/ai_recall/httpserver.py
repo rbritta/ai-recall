@@ -6,10 +6,11 @@
 With --allow, each request names its index by its config ("config": a path matching one of the patterns),
 and an index is opened on its first request; without it there is one index and "config" can be left out.
 
-    POST /search   {"query", "k", "mode", "sources", "since", "until", "text"}  -> {"results", "warnings"}
+    POST /search   {"query", "k", "mode", "sources", "since", "until", "text", "scope"}  -> {"results", "warnings"}
     POST /open     {"ref", "context"}                                         -> as `ai-recall open --json`
     POST /sources  {}                                                         -> {"sources", "last_sync"}
     POST /sync     {}  (only with --sync)                                     -> the report, as `sync --json`
+    POST /teach    {"query", "ref", "event", "scope"}  (only with --teach)    -> as `ai-recall teach --json`
     GET  /health                                                              -> {"ok", "version", "indexes"}
 
 A result carries its full text unless the request says "text": false. A search never waits for a sync: the
@@ -80,10 +81,11 @@ class Index:
 class Service:
     """What the handler calls: the indexes, the gate that keeps syncs one at a time, the timer."""
 
-    def __init__(self, single: Path | None = None, allow=(), sync: bool = False, opener=None, log=None):
+    def __init__(self, single: Path | None = None, allow=(), sync: bool = False, opener=None, log=None, teach: bool = False):
         self.single = Path(single) if single else None
         self.allow = list(allow or [])
         self.sync_allowed = sync
+        self.teach_allowed = teach
         self.opener = opener or (lambda path: Recall(load_config(path), log=self.log))
         self.log = log or (lambda msg: print(msg, file=sys.stderr, flush=True))
         self.indexes: dict[str, Index] = {}
@@ -134,9 +136,10 @@ class Service:
         sources = body.get("sources")
         if sources is not None and not (isinstance(sources, list) and all(isinstance(s, str) for s in sources)):
             raise ValueError("sources: a list of source names")
+        scope = _text(body, "scope")
         with ix.lock:
             hits, warnings = ix.open().search(
-                query[:4000], k=k, mode=mode, sources=sources, since=_opt(body, "since"), until=_opt(body, "until")
+                query[:4000], k=k, mode=mode, sources=sources, since=_opt(body, "since"), until=_opt(body, "until"), scope=scope
             )
             ix.searches += 1
         text = body.get("text", True) is not False
@@ -155,6 +158,18 @@ class Service:
         with ix.lock:
             rows = ix.open().list_sources()
         return {"sources": rows, "last_sync": ix.last_sync}
+
+    def teach(self, body: dict) -> dict:
+        if not self.teach_allowed:
+            raise PermissionError("teaching over HTTP is off (start the server with --teach)")
+        ix = self.index(body.get("config"))
+        query, ref = body.get("query"), body.get("ref")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query: the words as the person searched them are required")
+        if not isinstance(ref, str) or not ref:
+            raise ValueError("ref: the document, as search names it (source:key), is required")
+        with ix.lock:
+            return ix.open().teach(query[:4000], ref, event=_text(body, "event") or "chosen", scope=_text(body, "scope"))
 
     def sync(self, body: dict) -> dict:
         if not self.sync_allowed:
@@ -220,6 +235,13 @@ def _int(value, name, low, high, default) -> int:
     return value
 
 
+def _text(body, name):
+    value = body.get(name)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{name}: text")
+    return value or None
+
+
 def _opt(body, name):
     value = body.get(name)
     if value is not None and not isinstance(value, str):
@@ -227,7 +249,7 @@ def _opt(body, name):
     return value or None
 
 
-ROUTES = {"/search": "search", "/open": "open", "/sources": "sources", "/sync": "sync"}
+ROUTES = {"/search": "search", "/open": "open", "/sources": "sources", "/sync": "sync", "/teach": "teach"}
 
 
 def make_handler(service: Service):
@@ -309,12 +331,12 @@ def serve_http(args) -> int:
     if args.every is not None and args.every <= 0:
         raise ValueError("--every: seconds, more than 0")
     if args.allow:
-        service = Service(allow=args.allow, sync=args.sync)
+        service = Service(allow=args.allow, sync=args.sync, teach=args.teach)
         if not service.configs():
             print("ai-recall: no recall.toml matches --allow yet; serving them as they appear", file=sys.stderr)
     else:
         cfg = load_config(args.config)  # fail now, with the reason, not on the first request
-        service = Service(single=cfg.path, sync=args.sync)
+        service = Service(single=cfg.path, sync=args.sync, teach=args.teach)
         service.index(None).open()
     if host not in LOOPBACK:
         print(f"ai-recall: listening on {host} with no authentication: anyone who reaches it reads the index", file=sys.stderr)

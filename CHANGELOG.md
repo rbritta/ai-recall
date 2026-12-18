@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+What a food diary's catalog of 2,134 foods asked for: names people say, choices they make, words they misspell.
+
+- **Names said exactly**: a source's `aliases` field (a list, or text with "|" between), or `exact = true`, keeps each document's title and aliases; a query that is one of them, as a whole, puts that document first.
+- **Taught choices**: `ai-recall teach "query" source:key`, `POST /teach` (with `serve --http --teach`) or `Recall.teach()` append to a JSON Lines log the config names in `taught`, and the query finds that document first from then on. Events `chosen`, `corrected`, `declared`, `undone` and `rejected`; a `scope` keeps a choice to one person's searches, which pass `scope` (`search --scope`, `/search`).
+- **Typos**: with `[search] typos = true`, a word the index lacks is also searched as the closest word it has.
+- **A query plugin**: `[search] plugin` names a class with `rewrite(query)` and `rerank(query, hits)`.
+- **Every hit says why it was found**: `why` in `search --json` and over HTTP (`taught`, `name`, `alias`, `all words`, `typo`, `some words`, `meaning`). The MCP tools answer as before.
+
 ## 0.2.0 (2026-12-17)
 
 What running it as the memory of a chat assistant's 22 channels asked for.

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from .chunking import CHUNKER_VERSION, chunk_text
 from .config import ConfigError
 from .embedders import EmbedderError, to_blob
-from .search import breadcrumb
+from .search import breadcrumb, name_key
 from .sources import fingerprint
 from .store import Busy
 
@@ -139,6 +139,20 @@ class Indexing:
         settings = {k: v for k, v in self.sources[name].config.items() if k not in ("embed", "join", "weight")}
         return fingerprint(json.dumps(settings, sort_keys=True, default=str), self.max_chars, CHUNKER_VERSION)
 
+    @staticmethod
+    def names(src, doc) -> list[tuple[str, bool]]:
+        """What an exact query finds this document by: its title and aliases, when its source says `exact`
+        (which `aliases` turns on), or when the document carries aliases of its own."""
+        cfg = getattr(src, "config", None) or {}
+        if not cfg.get("exact", bool(cfg.get("aliases")) or bool(doc.aliases)):
+            return []
+        out = {}
+        for text, alias in [(doc.title, False)] + [(a, True) for a in doc.aliases]:
+            key = name_key(text)
+            if key and key not in out:
+                out[key] = alias
+        return list(out.items())
+
     def _sync_source(self, name, src, rep, prune=False):
         store = self.store
         known = store.fingerprints(name)
@@ -176,7 +190,7 @@ class Indexing:
                 continue
             chunks = chunk_text(doc.text, doc.kind, self.max_chars)
             hashes = [text_hash(embed_text(doc.title, c.heading, c.text)) for c in chunks]
-            store.put_doc(name, doc, chunks, hashes)
+            store.put_doc(name, doc, chunks, hashes, self.names(src, doc))
             rep.chunks += len(chunks)
             if key in known:
                 rep.changed += 1

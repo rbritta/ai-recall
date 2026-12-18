@@ -1,0 +1,354 @@
+"""A catalog (a menu, products, people): names said exactly, taught choices, typos, a query plugin."""
+
+from __future__ import annotations
+
+import json
+import textwrap
+
+import pytest
+
+from ai_recall import Recall, parse_config
+from ai_recall.cli import main
+from ai_recall.config import ConfigError, load_config
+from ai_recall.httpserver import Service
+from ai_recall.mcp import for_model
+from ai_recall.search import edit_distance, name_key, why_words
+from ai_recall.sources import Document, as_aliases
+from ai_recall.taught import Taught
+
+from .conftest import FakeEmbedder, write
+from .test_http_and_sync_report import Running
+
+MENU = [
+    {"id": 1, "name": "Flat white", "aliases": "fw | white flat", "desc": "Espresso with steamed milk, small cup"},
+    {"id": 2, "name": "Cortado", "aliases": ["gibraltar"], "desc": "Espresso cut with warm milk"},
+    {"id": 3, "name": "Latte", "desc": "Espresso with lots of steamed milk"},
+    {"id": 4, "name": "Iced latte", "desc": "Latte over ice"},
+    {"id": 5, "name": "Mocha", "desc": "Espresso, chocolate and steamed milk"},
+]
+MENU_SOURCE = {"name": "menu", "kind": "jsonl", "path": "data/menu.jsonl", "title": "name", "text": "{name}\n{desc}", "aliases": "aliases"}
+
+
+def rows(path, items):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in items), encoding="utf-8")
+
+
+def catalog(tmp_path, items=MENU, source=MENU_SOURCE, taught=True, search=None, more=()) -> Recall:
+    rows(tmp_path / "data" / "menu.jsonl", items)
+    data = {"index": "index.db", "sources": [source, *more], "search": search or {}}
+    if taught:
+        data["taught"] = "taught.jsonl"
+    r = Recall(parse_config(data, tmp_path), log=lambda m: None)
+    r.embedder = FakeEmbedder()
+    r.sync()
+    return r
+
+
+def first(r, query, **kw):
+    hits, warnings = r.search(query, **kw)
+    assert hits, warnings
+    return hits[0].key, hits[0].why
+
+
+# names --------------------------------------------------------------------------------------------
+
+
+def test_a_title_or_an_alias_said_exactly_comes_first(tmp_path):
+    r = catalog(tmp_path)
+    assert first(r, "latte") == ("3", "name")  # not the iced one, though both say latte
+    assert first(r, "Gibraltar") == ("2", "alias")
+    assert first(r, "FW", mode="keyword") == ("1", "alias")
+    assert first(r, "white flat") == ("1", "alias")
+    assert first(r, "flat  WHITE!") == ("1", "name")
+    # a name is not a meaning: search by meaning has no front
+    assert all(h.why not in ("name", "alias") for h in r.search("latte", mode="semantic")[0])
+    # a part of a name is not the name
+    hits, _ = r.search("flat", mode="keyword")
+    assert [h.why for h in hits] == ["all words"]
+
+
+def test_names_are_kept_only_where_a_source_asks(tmp_path):
+    plain = dict(MENU_SOURCE)
+    del plain["aliases"]
+    r = catalog(tmp_path, source=plain)
+    assert not r.store.has_names()
+    assert first(r, "latte", mode="keyword")[1] == "all words"
+    r.close()
+    r = catalog(tmp_path / "exact", source={**plain, "exact": True})
+    assert first(r, "latte", mode="keyword") == ("3", "name")
+
+
+def test_names_follow_the_document(tmp_path):
+    r = catalog(tmp_path)
+    assert first(r, "gibraltar") == ("2", "alias")
+    changed = [dict(m) for m in MENU if m["id"] != 1]
+    changed[0]["aliases"] = ["piccolo"]
+    rows(tmp_path / "data" / "menu.jsonl", changed)
+    r.sync(prune=True)
+    assert first(r, "piccolo") == ("2", "alias")
+    assert all(h.why != "alias" for h in r.search("gibraltar")[0])
+    assert all(h.key != "1" for h in r.search("fw", mode="keyword")[0])
+    count = r.store.db.execute("SELECT COUNT(*) FROM names n LEFT JOIN docs d ON d.id = n.doc_id WHERE d.id IS NULL").fetchone()[0]
+    assert count == 0
+
+
+def test_a_name_honors_the_sources_searched(tmp_path):
+    write(tmp_path / "data" / "notes", {"n.md": "# Notes\n\nThe latte machine is broken.\n"})
+    r = catalog(tmp_path, more=[{"name": "notes", "kind": "folder", "path": "data/notes"}])
+    hits, _ = r.search("latte", sources=["notes"])
+    assert [h.source for h in hits] == ["notes"]
+
+
+def test_aliases_and_their_fingerprint():
+    assert as_aliases("a | b\nc") == ["a", "b", "c"]
+    assert as_aliases(["x", "", None, "y"]) == ["x", "y"]
+    assert as_aliases(None) == []
+    d = Document(key="k", text="t", aliases=[" a ", "a", "", "b"])
+    assert d.aliases == ["a", "b"]
+    plain, named = Document(key="k", text="t"), Document(key="k", text="t", aliases=["n"])
+    assert plain.fingerprint and plain.fingerprint != named.fingerprint
+
+
+def test_name_key_and_edit_distance():
+    assert name_key("  Cafe\u0301  au-LAIT! ") == "cafe au lait"  # a combining accent is folded away
+    assert name_key(None) == ""
+    assert edit_distance("latte", "latte", 1) == 0
+    assert edit_distance("latte", "late", 1) == 1
+    assert edit_distance("mocah", "mocha", 1) == 1  # a swap is one edit
+    assert edit_distance("latte", "mocha", 1) > 1
+    assert edit_distance("cappucino", "cappuccino", 2) == 1
+
+
+def test_why_words():
+    assert why_words(["steamed", "milk"], {}, "Steamed milk") == "all words"
+    assert why_words(["steamed", "cream"], {}, "Steamed milk") == "some words"
+    assert why_words(["stemed", "milk"], {"stemed": "steamed"}, "Steamed milk") == "typo"
+    assert why_words(["tea"], {}, "Steamed milk") == "meaning"
+
+
+# taught choices -----------------------------------------------------------------------------------
+
+
+def test_a_taught_choice_comes_first_and_only_for_that_query(tmp_path):
+    r = catalog(tmp_path)
+    assert all(h.why != "taught" for h in r.search("the usual")[0])
+    line = r.teach("The usual!", "menu:5")
+    assert (line["query"], line["ref"], line["event"], line["scope"], line["winner"]) == ("The usual!", "menu:5", "chosen", "", "menu:5")
+    hits, _ = r.search("the usual")
+    assert (hits[0].key, hits[0].why, hits[0].ranks.get("taught")) == ("5", "taught", 1)
+    assert all(h.why != "taught" for h in r.search("usual")[0])  # the whole query, never a word of it
+    assert first(r, "the usual", mode="keyword") == ("5", "taught")
+    assert r.search("the usual", mode="semantic")[0][0].why != "taught"
+
+
+def test_how_events_decide(tmp_path):
+    r = catalog(tmp_path)
+
+    def winner(query="milky"):
+        return r.taught.winner(query, None, lambda s, k: True)
+
+    r.teach("milky", "menu:3")
+    r.teach("milky", "menu:5")
+    assert winner() is None  # a tie decides nothing
+    r.teach("milky", "menu:3")
+    assert winner() == ("menu", "3")
+    assert r.teach("milky", "menu:5", event="corrected")["winner"] == "menu:5"  # a correction beats a count
+    r.teach("milky", "menu:5", event="undone")
+    assert winner() == ("menu", "5")  # the chosen one still stands, and so does the correction
+    r.teach("milky", "menu:5", event="undone")
+    assert winner() == ("menu", "3")  # nothing left of it: the count decides again
+    r.teach("milky", "menu:1", event="declared")
+    r.teach("milky", "menu:1", event="undone")
+    assert winner() == ("menu", "1")  # what was said stands without an item
+    r.teach("milky", "menu:1", event="rejected")
+    assert winner() == ("menu", "3")
+    r.teach("milky", "menu:1", event="chosen", weight=3)
+    assert winner() == ("menu", "1")  # after a rejection, a choice counts again
+
+
+def test_a_scope_comes_before_the_shared_choices(tmp_path):
+    r = catalog(tmp_path)
+    r.teach("my usual", "menu:2", scope="ana")
+    r.teach("my usual", "menu:4")
+    assert first(r, "my usual", scope="ana") == ("2", "taught")
+    assert first(r, "my usual", scope="ben") == ("4", "taught")
+    assert first(r, "my usual") == ("4", "taught")
+
+
+def test_a_choice_whose_document_is_gone_is_passed_over(tmp_path):
+    r = catalog(tmp_path)
+    r.teach("cold one", "menu:4")
+    r.teach("cold one", "menu:99", event="corrected")
+    assert first(r, "cold one") == ("4", "taught")
+    rows(tmp_path / "data" / "menu.jsonl", [m for m in MENU if m["id"] != 4])
+    r.sync(prune=True)
+    assert all(h.why != "taught" for h in r.search("cold one")[0])
+
+
+def test_teaching_needs_a_log_and_a_known_source(tmp_path):
+    r = catalog(tmp_path, taught=False)
+    with pytest.raises(ConfigError, match="taught"):
+        r.teach("x", "menu:1")
+    r.close()
+    r = catalog(tmp_path / "b")
+    with pytest.raises(ValueError, match="no source"):
+        r.teach("x", "nowhere:1")
+    with pytest.raises(ValueError, match="event"):
+        r.teach("x", "menu:1", event="liked")
+    with pytest.raises(ValueError, match="query"):
+        r.teach(" !! ", "menu:1")
+    with pytest.raises(ValueError, match="weight"):
+        r.teach("x", "menu:1", weight=0)
+
+
+def test_the_log_is_read_again_when_another_process_writes_it(tmp_path):
+    log = tmp_path / "taught.jsonl"
+    reader, writer = Taught(log), Taught(log)
+    assert reader.winner("tea", None, lambda s, k: True) is None
+    writer.add("tea", "menu:1")
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write('{"query": "tea", "ref": "menu:2", "event": "chos\n')  # cut short by a crash
+        fh.write('{"query": "tea", "ref": "menu", "event": "chosen"}\n')  # no key
+        fh.write('{"query": "tea", "ref": "menu:3", "event": "chosen", "weight": "lots"}\n')  # a bad weight counts once
+    assert reader.winner("tea", None, lambda s, k: True) is None  # menu:1 and menu:3 tie
+    writer.add("tea", "menu:1", weight=2)
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["weight"] == 2
+    assert reader.winner("TEA", None, lambda s, k: True) == ("menu", "1")
+
+
+# typos --------------------------------------------------------------------------------------------
+
+
+def test_a_misspelled_word_is_searched_as_the_closest_one_when_asked(tmp_path):
+    r = catalog(tmp_path)
+    assert r.search("chocolatte", mode="keyword")[0] == []
+    r.close()
+    r = catalog(tmp_path / "typos", search={"typos": True})
+    assert first(r, "chocolatte", mode="keyword") == ("5", "typo")
+    assert first(r, "mocah", mode="keyword") == ("5", "typo")
+    assert r.search("moc", mode="keyword")[0] == []  # too short to guess
+    assert r.search("xyzzyx", mode="keyword")[0] == []
+
+
+# the query plugin ---------------------------------------------------------------------------------
+
+PLUGIN = """
+    import re
+
+    class Plugin:
+        def __init__(self, search, root):
+            self.drop = search.get("drop", "iced")
+
+        def rewrite(self, query):
+            if "boom" in query:
+                raise RuntimeError("bad day")
+            if "number" in query:
+                return 42
+            if "nothing" in query:
+                return None
+            return re.sub(r"\\d+\\s*(ml|g)\\b", " ", query)
+
+        def rerank(self, query, hits):
+            if "broken" in query:
+                return ["not a hit"]
+            return [h for h in hits if not h.title.lower().startswith(self.drop)]
+"""
+
+
+def with_plugin(tmp_path, code=PLUGIN, **search):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "plug.py").write_text(textwrap.dedent(code), encoding="utf-8")
+    return catalog(tmp_path, search={"plugin": "plug.py", **search})
+
+
+def test_a_plugin_rewrites_the_query_and_reorders_the_hits(tmp_path):
+    r = with_plugin(tmp_path)
+    assert first(r, "latte 300 ml") == ("3", "name")
+    assert all(h.key != "4" for h in r.search("latte", k=10)[0])  # the plugin drops the iced one
+    r.teach("mocha 100 g", "menu:2")
+    assert first(r, "mocha 250g") == ("2", "taught")  # one query, as the plugin says it
+    assert json.loads((tmp_path / "taught.jsonl").read_text(encoding="utf-8"))["query"] == "mocha 100 g"
+    assert first(r, "nothing latte")[0] in {"3", "4"}  # None: searched as written
+
+
+def test_a_plugin_that_fails_costs_a_warning_not_the_search(tmp_path):
+    r = with_plugin(tmp_path)
+    hits, warnings = r.search("boom latte")
+    assert hits and "plugin failed" in warnings[0]
+    hits, warnings = r.search("number latte")
+    assert hits and "did not return text" in warnings[0]
+    hits, warnings = r.search("broken latte")
+    assert hits and "search's own order" in warnings[0]
+
+
+def test_a_plugin_is_checked_when_the_index_opens(tmp_path):
+    with pytest.raises(ConfigError, match="no file"):
+        catalog(tmp_path / "a", search={"plugin": "missing.py"})
+    with pytest.raises(ConfigError, match="no class"):
+        with_plugin(tmp_path / "b", plugin_class="Nope")
+    with pytest.raises(ConfigError, match="rewrite or rerank"):
+        with_plugin(tmp_path / "c", code="class Plugin:\n    def __init__(self, search, root):\n        pass\n")
+    r = with_plugin(
+        tmp_path / "d",
+        code="class Other:\n    def __init__(self, s, r):\n        pass\n    def rerank(self, q, hits):\n        return None\n",
+        plugin_class="Other",
+    )
+    assert r.search("latte")[0]
+
+
+# over the wire ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def running():
+    made = []
+
+    def start(service):
+        made.append(Running(service))
+        return made[-1]
+
+    yield start
+    for r in made:
+        r.close()
+
+
+def test_teach_and_scope_over_http_and_the_cli(tmp_path, running, capsys):
+    rows(tmp_path / "data" / "menu.jsonl", MENU)
+    cfg = tmp_path / "recall.toml"
+    cfg.write_text(
+        'index = "index.db"\ntaught = "taught.jsonl"\n\n[embedder]\nkind = "none"\n\n[[sources]]\nname = "menu"\nkind = "jsonl"\n'
+        'path = "data/menu.jsonl"\ntitle = "name"\ntext = "{name}. {desc}"\naliases = "aliases"\n',
+        encoding="utf-8",
+    )
+    assert main(["--config", str(cfg), "sync"]) == 0
+    assert main(["--config", str(cfg), "teach", "my usual", "menu:2", "--scope", "ana"]) == 0
+    assert "finds menu:2 first" in capsys.readouterr().out
+    assert main(["--config", str(cfg), "teach", "tie", "menu:1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["winner"] == "menu:1"
+    assert main(["--config", str(cfg), "teach", "tie", "menu:3"]) == 0
+    assert "decides nothing yet" in capsys.readouterr().out
+    assert main(["--config", str(cfg), "search", "my usual", "--scope", "ana", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["results"][0]["why"] == "taught"
+
+    def opener(path):
+        return Recall(load_config(path), log=lambda m: None)
+
+    closed = running(Service(single=cfg, opener=opener))
+    status, body = closed.call("/teach", {"query": "x", "ref": "menu:1"})
+    assert status == 403
+    open_ = running(Service(single=cfg, opener=opener, teach=True))
+    status, body = open_.call("/teach", {"query": "the cold one", "ref": "menu:4", "event": "declared", "scope": "ben"})
+    assert (status, body["winner"], body["event"]) == (200, "menu:4", "declared")
+    status, body = open_.call("/search", {"query": "the cold one", "scope": "ben"})
+    assert (status, body["results"][0]["key"], body["results"][0]["why"]) == (200, "4", "taught")
+    assert open_.call("/teach", {"query": "", "ref": "menu:4"})[0] == 400
+    assert open_.call("/teach", {"query": "x"})[0] == 400
+    assert open_.call("/search", {"query": "x", "scope": 7})[0] == 400
+
+
+def test_the_model_does_not_see_why(tmp_path):
+    r = catalog(tmp_path)
+    hit = r.search("latte")[0][0]
+    assert hit.to_dict()["why"] == "name"
+    assert "why" not in for_model(hit.to_dict())

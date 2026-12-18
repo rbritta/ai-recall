@@ -4,6 +4,7 @@ ai-recall init                         write a starter recall.toml here
 ai-recall sync [--every 300]           bring the index up to date (once, or in a loop)
 ai-recall search "query" [-k 8]        search, by words and by meaning
 ai-recall open notes:setup.md#L10-L24  read the text behind a ref
+ai-recall teach "query" menu:item-12   the document a query should find first (needs `taught` in the config)
 ai-recall sources                      what is indexed
 ai-recall serve                        the MCP server, over stdio
 ai-recall serve --http 8493            the same searches as JSON over HTTP, for one index or many
@@ -112,7 +113,9 @@ def _reload(r: Recall, seen, stamp: str):
 def cmd_search(args) -> int:
     r = _recall(args)
     try:
-        hits, warnings = r.search(args.query, k=args.k, mode=args.mode, sources=args.source or None, since=args.since, until=args.until)
+        hits, warnings = r.search(
+            args.query, k=args.k, mode=args.mode, sources=args.source or None, since=args.since, until=args.until, scope=args.scope
+        )
     finally:
         r.close()
     if args.json:
@@ -129,6 +132,20 @@ def cmd_search(args) -> int:
         print(f"   ({ranks})")
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
+    return 0
+
+
+def cmd_teach(args) -> int:
+    r = _recall(args)
+    try:
+        line = r.teach(args.query, args.ref, event=args.event, scope=args.scope)
+    finally:
+        r.close()
+    if args.json:
+        print(json.dumps(line, ensure_ascii=False, indent=2))
+    else:
+        now = f"finds {line['winner']} first" if line["winner"] else "decides nothing yet (a tie, or nothing indexed under it)"
+        print(f"taught: {line['query']!r} -> {line['ref']} ({line['event']}); it now {now}")
     return 0
 
 
@@ -175,8 +192,8 @@ def cmd_serve(args) -> int:
         from .httpserver import serve_http
 
         return serve_http(args)
-    if args.allow or args.sync or args.every:
-        raise ValueError("--allow, --sync and --every go with --http")
+    if args.allow or args.sync or args.every or args.teach:
+        raise ValueError("--allow, --sync, --teach and --every go with --http")
     from .mcp import Server
 
     recall = _recall(args)  # fail now, with the reason on stderr, not after the handshake on every call
@@ -328,9 +345,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--source", action="append", help="only this source (repeatable)")
     s.add_argument("--since", help="2026-12-01, 2026-12-01T10:00, 7d, 12h...")
     s.add_argument("--until")
+    s.add_argument("--scope", help="whose taught choices come first (a person, a team)")
     s.add_argument("--json", action="store_true")
     s.add_argument("--text", action="store_true", help="with --json, include each passage's full text")
     s.set_defaults(fn=cmd_search)
+
+    s = sub.add_parser("teach", parents=[common], help="the document a query should find first")
+    s.add_argument("query", help="the words as the person searched them")
+    s.add_argument("ref", help="the document, as search names it (source:key)")
+    s.add_argument("--event", choices=["chosen", "corrected", "declared", "undone", "rejected"], default="chosen")
+    s.add_argument("--scope", help="only for this person or team's searches (default: everyone's)")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_teach)
 
     s = sub.add_parser("open", parents=[common], help="read the text behind a ref")
     s.add_argument("ref")
@@ -351,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --http: serve every recall.toml matching this glob, named by each request (repeatable)",
     )
     s.add_argument("--sync", action="store_true", help="with --http: let a request run a sync (POST /sync)")
+    s.add_argument("--teach", action="store_true", help="with --http: let a request teach a choice (POST /teach)")
     s.add_argument("--every", type=float, metavar="SECONDS", help="with --http: sync every index it serves every SECONDS")
     s.set_defaults(fn=cmd_serve)
 

@@ -24,14 +24,15 @@ from typing import Iterator
 from ..config import ConfigError
 from ..times import parse_time
 
-__all__ = ["Document", "LiveSource", "Source", "clean", "fingerprint", "make_source", "parse_time"]
+__all__ = ["Document", "LiveSource", "Source", "as_aliases", "clean", "fingerprint", "make_source", "parse_time"]
 
 
 @dataclass
 class Document:
     """One document. `time` takes epoch seconds or milliseconds, an ISO 8601 string or a datetime; what
     cannot be read as a time becomes None. Text that cannot be stored (half an emoji cut off by an export)
-    is repaired, not refused."""
+    is repaired, not refused. `aliases`: other names a query may call it by exactly (a product's nickname,
+    a person's initials); a document with aliases is found first by its title or any of them."""
 
     key: str
     text: str
@@ -41,6 +42,7 @@ class Document:
     kind: str = "text"
     fingerprint: str = ""
     meta: dict = field(default_factory=dict)
+    aliases: list = field(default_factory=list)
 
     def __post_init__(self):
         self.key = clean(self.key)
@@ -48,9 +50,25 @@ class Document:
         self.title = clean(self.title)
         self.uri = clean(self.uri)
         self.time = parse_time(self.time)
+        self.aliases = list(dict.fromkeys(a for a in (clean(x).strip() for x in as_aliases(self.aliases)) if a))
         if not self.fingerprint:
-            # everything that is stored: a record whose time or link changed is indexed again
-            self.fingerprint = fingerprint(self.text, self.title, self.time, self.uri, self.kind)
+            # everything that is stored: a record whose time or link changed is indexed again (and the
+            # aliases only when there are some, so a document without them keeps the fingerprint it had)
+            parts = [self.text, self.title, self.time, self.uri, self.kind] + (["\n".join(self.aliases)] if self.aliases else [])
+            self.fingerprint = fingerprint(*parts)
+
+
+def as_aliases(value) -> list:
+    """Aliases as a record or a database row holds them: a list, or text with one per line or "|" between."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        parts = [p for line in value.splitlines() for p in line.split("|")]
+    elif isinstance(value, (list, tuple, set)):
+        parts = [str(v) for v in value if v is not None]
+    else:
+        parts = [str(value)]
+    return [p.strip() for p in parts if p.strip()]
 
 
 def clean(value) -> str:

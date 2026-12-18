@@ -101,7 +101,9 @@ EMBEDDER_DOWN = "search by meaning is unavailable right now (the embedder did no
 
 
 def for_model(d: dict) -> dict:
-    out = {k: v for k, v in d.items() if k != "where"}
+    # `why` stays a field for programs (the HTTP server, --json): what the tools answer is what the agent
+    # eval recorded, and a new field there means recording it again
+    out = {k: v for k, v in d.items() if k not in ("where", "why")}
     link = _web_link(str(out.get("uri") or ""))
     if link:
         out["uri"] = link

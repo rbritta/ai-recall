@@ -9,6 +9,7 @@
     title = "subject"
     time = "created_at"              # epoch seconds or milliseconds, or ISO 8601
     uri = "https://tickets.example.com/{id}"
+    aliases = "nicknames"            # optional: a list, or text with "|" between, a query finds it by exactly
 
     [[sources]]
     name = "messages"
@@ -39,7 +40,7 @@ import sqlite3
 from pathlib import Path
 
 from ..config import ConfigError, resolve_path
-from . import Document, Source, fingerprint, parse_time
+from . import Document, Source, as_aliases, fingerprint, parse_time
 
 TEMPLATE = re.compile(r"\{([^{}]+)\}")
 MAGIC = re.compile(r"[*?\[]")
@@ -81,6 +82,7 @@ class RecordSource(Source):
     def __init__(self, name, config, root):
         super().__init__(name, config, root)
         self.fields = {k: config.get(k, d) for k, d in self.defaults.items()}
+        self.aliases = config.get("aliases")
         self.window = config.get("window")
         if self.window is not None and not isinstance(self.window, dict):
             raise ConfigError(f'source {name!r}: `window` is a table, e.g. {{ group = "chat", gap = 1200 }}')
@@ -103,6 +105,7 @@ class RecordSource(Source):
             time=parse_time(get_field(rec, self.fields["time"]) if self.fields["time"] else None),
             uri=render(rec, self.fields["uri"]),
             kind="record",
+            aliases=as_aliases(get_field(rec, self.aliases)) if self.aliases and not self.window else [],
         )
 
     def _documents(self):

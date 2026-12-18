@@ -111,6 +111,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(title, heading, text, t
 {vectors};
 CREATE TABLE IF NOT EXISTS refused(embedder TEXT NOT NULL, hash TEXT NOT NULL, error TEXT, at REAL, PRIMARY KEY(embedder, hash));
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vocab USING fts5vocab('chunks_fts', 'row');
+CREATE TABLE IF NOT EXISTS names(doc_id INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE, name TEXT NOT NULL, alias INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS names_name ON names(name);
 """.format(vectors=VECTORS)
 
 
@@ -220,8 +222,9 @@ class Store:
         self.db.execute("DELETE FROM docs WHERE source=?", (source,))
         return len(ids)
 
-    def put_doc(self, source: str, doc, chunks: list, hashes: list[str]) -> None:
-        """Insert or replace one document and all its chunks."""
+    def put_doc(self, source: str, doc, chunks: list, hashes: list[str], names=()) -> None:
+        """Insert or replace one document, all its chunks, and the names an exact query finds it by:
+        (name as `name_key` makes it, whether it is an alias)."""
         row = self.db.execute("SELECT id FROM docs WHERE source=? AND key=?", (source, doc.key)).fetchone()
         meta = json.dumps(doc.meta, ensure_ascii=False) if doc.meta else None
         if row:
@@ -242,6 +245,8 @@ class Store:
                 (doc_id, ord_, c.text, c.heading, c.start_line, c.end_line, h),
             ).lastrowid
             self.db.execute("INSERT INTO chunks_fts(rowid, title, heading, text) VALUES(?,?,?,?)", (cid, doc.title, c.heading, c.text))
+        self.db.execute("DELETE FROM names WHERE doc_id=?", (doc_id,))
+        self.db.executemany("INSERT INTO names(doc_id, name, alias) VALUES(?,?,?)", [(doc_id, n, int(a)) for n, a in names])
 
     def commit(self) -> None:
         self.db.commit()
@@ -353,6 +358,50 @@ class Store:
                   WHERE {" AND ".join(where)} ORDER BY rank, c.id LIMIT ?"""
         # an error goes up: the engine turns it into a warning, so "no results" never means "did not look"
         return [(r[0], r[1]) for r in self.db.execute(sql, (*args, limit))]
+
+    def _filters(self, sources, since, until) -> tuple[list[str], list]:
+        where, args = [], []
+        if sources:
+            where.append(f"d.source IN ({','.join('?' * len(sources))})")
+            args += list(sources)
+        if since is not None:
+            where.append("d.time >= ?")
+            args.append(since)
+        if until is not None:
+            where.append("d.time < ?")
+            args.append(until)
+        return where, args
+
+    def named(self, name: str, sources=None, since=None, until=None) -> list[tuple[int, bool]]:
+        """The first passage of every document whose title or alias is `name` (as `name_key` makes it), and
+        whether it was by an alias: titles first, then aliases, then in the order they were indexed."""
+        where, args = self._filters(sources, since, until)
+        sql = f"""SELECT c.id, MIN(n.alias) AS alias FROM names n JOIN docs d ON d.id = n.doc_id
+                  JOIN chunks c ON c.doc_id = d.id AND c.ord = 1
+                  WHERE {" AND ".join(["n.name = ?", *where])} GROUP BY d.id ORDER BY alias, d.id"""
+        return [(r[0], bool(r[1])) for r in self.db.execute(sql, (name, *args))]
+
+    def first_chunk(self, source: str, key: str, sources=None, since=None, until=None) -> int | None:
+        """The first passage of one document, when it is indexed and passes the filters."""
+        where, args = self._filters(sources, since, until)
+        sql = f"""SELECT c.id FROM docs d JOIN chunks c ON c.doc_id = d.id AND c.ord = 1
+                  WHERE {" AND ".join(["d.source = ? AND d.key = ?", *where])}"""
+        row = self.db.execute(sql, (source, key, *args)).fetchone()
+        return row[0] if row else None
+
+    def has_names(self) -> bool:
+        return self.db.execute("SELECT 1 FROM names LIMIT 1").fetchone() is not None
+
+    def words_like(self, term: str, low: int, high: int) -> list[tuple[str, int]]:
+        """Words of the index that start like `term` and are `low` to `high` letters long, with how many
+        passages hold each: the candidates for a misspelled word."""
+        return [
+            (r[0], r[1])
+            for r in self.db.execute(
+                "SELECT term, doc FROM chunks_vocab WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ?",
+                (term[0], term[0] + "\U0010ffff", low, high),
+            )
+        ]
 
     def term_counts(self, terms: list[str]) -> tuple[dict[str, int], int]:
         """How many chunks hold each (folded) term, and how many chunks there are."""

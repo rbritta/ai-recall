@@ -19,9 +19,9 @@ KNOWN_KINDS = ("folder", "jsonl", "sqlite", "http", "python")
 
 # The keys each table takes. A key outside them is a typo (`exlude` would index what was meant to stay
 # out), so it is refused with the closest known key. A python plugin reads keys of its own: not checked.
-INDEXED_KEYS = {"name", "kind", "embed"}  # `embed = false`: searched by words only
+INDEXED_KEYS = {"name", "kind", "embed", "exact"}  # `embed = false`: searched by words only
 LIVE_KEYS = {"name", "kind", "join", "weight"}  # how a live source's list meets ours
-RECORD_KEYS = {"path", "text", "id", "title", "time", "uri", "window"}
+RECORD_KEYS = {"path", "text", "id", "title", "time", "uri", "window", "aliases"}
 KIND_KEYS = {
     "folder": ({"path"}, INDEXED_KEYS | {"include", "exclude", "max_bytes", "max_age_days", "uri"}),
     "jsonl": ({"path"}, INDEXED_KEYS | RECORD_KEYS),
@@ -34,9 +34,10 @@ WINDOW_KEYS = {"group", "gap", "max_records", "max_chars"}
 TEXT, FLAG, PATTERNS, PATHS, TABLE = "text", "flag", "patterns", "paths", "table"
 SOURCE_VALUES = {
     "embed": FLAG,
+    "exact": FLAG,  # a query that is a document's title (or alias) finds it first
     "join": ("keyword", "semantic"),
     "weight": (float, 0.0, 10.0),
-    **{k: TEXT for k in ("path", "query", "url", "open_url", "module", "text", "id", "title", "time", "uri")},
+    **{k: TEXT for k in ("path", "query", "url", "open_url", "module", "text", "id", "title", "time", "uri", "aliases")},
     "include": PATTERNS,
     "exclude": PATTERNS,
     "max_bytes": (int, 1, 10**12),
@@ -73,6 +74,9 @@ SEARCH_KEYS = {
     "max_chars": (int, 200, 100000, "the most characters in one passage"),
     "vectors": (str, None, None, 'how vectors are kept in memory: "float32" or "float16"'),
     "fold": (bool, None, None, "true or false: fold a passage whose every line a better hit already shows"),
+    "typos": (bool, None, None, "true or false: a word the index does not have is also searched as the closest word it has"),
+    "plugin": (Path, None, None, "the path of a .py file whose class rewrites queries or reorders results"),
+    "plugin_class": (type, None, None, "the name of the plugin's class"),
 }
 SEARCH_CHOICES = {"fusion": ("zscore", "convex", "rrf"), "vectors": ("float32", "float16")}
 
@@ -89,6 +93,7 @@ class Config:
     sources: list[dict] = field(default_factory=list)
     search: dict = field(default_factory=dict)
     path: Path | None = None
+    taught: Path | None = None  # the log of taught choices (taught.py), when the config names one
 
 
 def as_list(value) -> list:
@@ -166,6 +171,10 @@ def _check_search(search: dict) -> None:
             if value not in SEARCH_CHOICES[key]:
                 raise ConfigError(f"[search] {key}: {means}, not {value!r}")
             continue
+        if kind in (Path, type):
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(f"[search] {key}: {means}, as text, not {value!r}")
+            continue
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and (kind is float or float(value).is_integer())
         if not ok or not low <= value <= high:
             raise ConfigError(f"[search] {key}: {means} ({low:g} to {high:g}), not {value!r}")
@@ -240,7 +249,9 @@ def parse_config(data: dict, root: str | os.PathLike, path: Path | None = None) 
         _check_source(s)
         seen.add(name)
         sources.append(s)
-    _check_keys("recall.toml", data, {"index", "embedder", "sources", "search"})
+    _check_keys("recall.toml", data, {"index", "embedder", "sources", "search", "taught"})
+    if "taught" in data and (not isinstance(data["taught"], str) or not data["taught"].strip()):
+        raise ConfigError(f"taught: the path of the log of taught choices, as text, not {data['taught']!r}")
     if not isinstance(data.get("index", ""), str) or not data.get("index", "x"):
         raise ConfigError(f"index: the path of the index file, as text, not {data.get('index')!r}")
     _check_embedder(embedder)
@@ -252,6 +263,7 @@ def parse_config(data: dict, root: str | os.PathLike, path: Path | None = None) 
         sources=sources,
         search=dict(data.get("search") or {}),
         path=path,
+        taught=resolve_path(root, data["taught"]) if data.get("taught") else None,
     )
 
 

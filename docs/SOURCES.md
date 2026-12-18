@@ -54,6 +54,8 @@ text = "{subject}\n{body}"           # a field, a dotted path ("message.text") o
 title = "subject"
 time = "created_at"                  # epoch seconds or milliseconds, ISO 8601
 uri = "https://tickets.example.com/{id}"
+aliases = "nicknames"                # optional: other names a query may say exactly (a list, or "a | b")
+exact = true                         # optional: a query that is a title or alias puts it first
 
 [[sources]]
 name = "chat"
@@ -66,6 +68,7 @@ window = { group = "chat", gap = 1200, max_records = 15, max_chars = 1000 }
 - **Keys.** The `id` field, or the line (`L12`) or position (`r12`) without one. With a glob, every key starts with its file (`2026-12.jsonl:7`), so the keys of one file do not change when another file arrives. Two records with the same key are both kept, the second as `7~2`, and the sync report says so, as it says how many lines were not JSON objects.
 - **Windows.** Chat-like records are too short to mean much one by one ("yes", "sent it"). A `window` joins consecutive records of the same `group` into one document, closed after `gap` seconds of silence or when it holds `max_records` records or `max_chars` characters. Each line is "title: text", so the speaker stays in the text.
 - **sqlite** opens the database read-only and runs `query`; its columns are the fields.
+- **Names.** With `aliases` (or `exact = true`), a query that is a record's title or one of its aliases, as a whole, puts it first, found by the search or not, with `why` = `name` or `alias`. `aliases` turns `exact` on; a window has no aliases. A folder can say `exact = true` too, by its documents' titles. A plugin's `Document(aliases=[...])` does the same for its documents.
 
 ## http
 
@@ -163,3 +166,32 @@ class Memory(LiveSource):
 - `search` returns `(Document, score)` pairs, best first, higher is better. It runs in a thread, at the same time as the other live sources, so it must not share a connection that is not thread-safe: open one per call. Whatever it raises, or returns that is not a `(Document, finite score)` pair, becomes a warning.
 - `Document.time` takes epoch seconds or milliseconds, an ISO 8601 string or a `datetime`; what cannot be read as a time becomes no time, never an error. Text with half an emoji (a lone surrogate) is repaired, not refused.
 - A plugin's `print` does not break the MCP server: while it serves, standard output goes to standard error.
+
+## Query plugin
+
+Not a source: a class that sees every query and its hits, named in `[search]`.
+
+```toml
+[search]
+plugin = "plugins/menu_query.py"     # a .py path, relative to recall.toml
+plugin_class = "MenuQuery"           # the default is "Plugin"
+```
+
+```python
+import re
+
+
+class MenuQuery:
+    def __init__(self, search, root):
+        """`search` is the [search] table, `root` the folder of recall.toml."""
+
+    def rewrite(self, query):
+        """What to search for: the quantity goes, the words stay. None searches the query as written."""
+        return re.sub(r"\d+\s*(g|ml)\b", " ", query)
+
+    def rerank(self, query, hits):
+        """The hits to show, in order: drop or move, do not make new ones. It gets k + max(k, 8) of them."""
+        return [h for h in hits if not h.title.startswith("Discontinued")]
+```
+
+Either method may be left out, not both. A document a query names exactly or was taught to find comes first before `rerank` sees the list, and `rerank` may still drop it. An exception, or an answer of the wrong type, is a warning in the search's answer, and the search goes on with the query as written or the hits in its own order. The plugin is built once, when the index is opened. `[search]` refuses keys it does not know, so a plugin's own settings go in a file of its own.
