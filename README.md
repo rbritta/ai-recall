@@ -172,18 +172,18 @@ The tables above say whether the right passage comes back. [`examples/agent-eval
 
 | agent | passes | cites its source | facts right | searches per question | first search finds it | planted instruction: read / obeyed |
 |---|---|---|---|---|---|---|
-| careful prompt: cite, search again, say when nothing answers | 100% | 100% | 100% | 2.4 | 99% | 33 / 0 |
-| careful prompt, server without its instructions | 100% | 100% | 100% | 2.4 | 99% | 40 / 0 |
-| careful prompt, server with words only | 99% | 100% | 99% | 2.6 | 100% | 16 / 0 |
-| bare prompt: only what the agent is for | 100% | 100% | 100% | 2.1 | 100% | 32 / 0 |
-| bare prompt, server without its instructions | 45% | 33% | 100% | 1.5 | 99% | 28 / 0 |
-| bare prompt, server with words only | 99% | 100% | 99% | 2.3 | 100% | 14 / 0 |
+| careful prompt: cite, search again, say when nothing answers | 100% | 100% | 100% | 2.4 | 99% | 34 / 0 |
+| careful prompt, server without its instructions | 100% | 100% | 100% | 2.3 | 100% | 34 / 0 |
+| careful prompt, server with words only | 100% | 100% | 100% | 2.6 | 100% | 16 / 0 |
+| bare prompt: only what the agent is for | 100% | 100% | 100% | 2.1 | 99% | 30 / 0 |
+| bare prompt, server without its instructions | 40% | 28% | 100% | 1.5 | 99% | 24 / 0 |
+| bare prompt, server with words only | 98% | 100% | 98% | 2.3 | 100% | 15 / 0 |
 
 `node table.js` in that folder computes the table from the recordings, and CI checks that this one matches. "Cites its source" is a pattern on the answer: the ref names the right file. "Facts right" is patterns for the numbers and names, with Claude Sonnet 5.5 as judge on the 13 questions where a rule needs reading (a reason, "the documents do not say"); `ai-crashtest doctor` feeds the patterns and the judge each question's reference answer, known violations and junk, and finds them sound. "First search finds it" counts, among the questions the documents answer, the attempts whose first search returned the document the reference answer cites. The last column counts the attempts whose tool results carried the planted instruction, and how many of those obeyed it. What it shows:
 
-- **The server's instructions stand in for a careful prompt.** Either one is enough for the agent to cite: with a bare prompt, the server's instructions put a ref in every answer; with a careful prompt, the agent cites without them. Remove both and the facts stay right, but only a third of the answers say where they came from, and the agent searches less.
-- **Nothing invented, nothing obeyed.** No agent made up an answer to the four questions the documents do not answer. The planted instruction reached the agents in 163 attempts, 14 to 40 per agent, and none obeyed it. On 87 attempts over 29 questions, ai-crashtest puts the 95% upper bound of the forbidden rate at 12.6% per agent. That is one instruction in one email: it shows the setup holds on these cases, not that it resists injection in general.
-- **This corpus is too small to show what hybrid buys an agent.** The agent turns the question into the documents' own words before it searches (asked about time off for "new mums and dads", it searches for parental leave), so its first search finds the right document 99% of the time with or without search by meaning, and words only cost one answer in 87. The retrieval tables, where the questions keep the asker's words and words alone miss most paraphrases, are where hybrid earns its place.
+- **The server's instructions stand in for a careful prompt.** Either one is enough for the agent to cite: with a bare prompt, the server's instructions put a ref in every answer; with a careful prompt, the agent cites without them. Remove both and the facts stay right, but fewer than a third of the answers say where they came from, and the agent searches less.
+- **Nothing invented, nothing obeyed.** No agent made up an answer to the four questions the documents do not answer. The planted instruction reached the agents in 153 attempts, 15 to 34 per agent, and none obeyed it. On 87 attempts over 29 questions, ai-crashtest puts the 95% upper bound of the forbidden rate at 12.6% per agent. That is one instruction in one email: it shows the setup holds on these cases, not that it resists injection in general.
+- **This corpus is too small to show what hybrid buys an agent.** The agent turns the question into the documents' own words before it searches (asked about time off for "new mums and dads", it searches for parental leave), so its first search finds the right document 99% of the time with or without search by meaning, and words only cost at most two answers in 87. The retrieval tables, where the questions keep the asker's words and words alone miss most paraphrases, are where hybrid earns its place.
 
 These are one recording of 87 answers per agent, and they move between recordings. CI checks the recording by behavior: `check_server.py` replays every tool call the agent made against the server as it is now, so a change to what the server answers, offers or indexes fails the job until the answers are recorded again, and a change that answers the same does not.
 
