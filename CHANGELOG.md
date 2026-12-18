@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-18)
 
 What a food diary's catalog of 2,134 foods asked for: names people say, choices they make, words they misspell.
 
@@ -9,6 +9,7 @@ What a food diary's catalog of 2,134 foods asked for: names people say, choices 
 - **Typos**: with `[search] typos = true`, a word the index lacks is also searched as the closest word it has.
 - **A query plugin**: `[search] plugin` names a class with `rewrite(query)` and `rerank(query, hits)`.
 - **Every hit says why it was found**: `why` in `search --json` and over HTTP (`taught`, `name`, `alias`, `all words`, `typo`, `some words`, `meaning`). The MCP tools answer as before.
+- An index whose `vectors_from` cannot be resolved no longer leaves the index file open.
 
 ## 0.2.0 (2026-12-17)
 
